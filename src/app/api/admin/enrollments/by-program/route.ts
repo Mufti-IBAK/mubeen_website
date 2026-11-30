@@ -41,33 +41,14 @@ export async function GET(req: NextRequest) {
 
     const admin = createClient(url, service);
 
-    const [{ data: enr }, { data: drafts }] = await Promise.all([
-      admin.from('enrollments').select('id,user_id,program_id,status,payment_status,amount,currency,transaction_id,form_data,classroom_link,defer_active,completed_at,created_at').eq('program_id', programId).order('created_at', { ascending: false }),
-      admin.from('registration_drafts').select('id,user_id,program_id,registration_type,family_size,last_edited_at').eq('program_id', programId).order('last_edited_at', { ascending: false })
-    ]);
+    const { data: enr } = await admin
+      .from('enrollments')
+      .select('id,user_id,program_id,skill_id,status,payment_status,amount,currency,transaction_id,form_data,defer_active,completed_at,created_at')
+      .eq('program_id', programId)
+      .order('created_at', { ascending: false });
 
-    const enrollments = (enr as any[] || []).map((e) => ({ ...e, is_draft: false }));
-    const draftItems = (drafts as any[] || []).map((d) => ({
-      id: -Number(d.id),
-      user_id: d.user_id,
-      program_id: d.program_id,
-      status: 'draft',
-      payment_status: 'pending',
-      amount: null,
-      currency: null,
-      transaction_id: null,
-      form_data: null,
-      classroom_link: null,
-      defer_active: null,
-      completed_at: null,
-      created_at: d.last_edited_at,
-      is_draft: true,
-      registration_type: d.registration_type,
-      family_size: d.family_size,
-    }));
-
-    const items = [...draftItems, ...enrollments];
-    const userIds = Array.from(new Set(items.map(i => i.user_id)));
+    const items = (enr as any[] || []).map((e) => ({ ...e, is_draft: false }));
+    const userIds = Array.from(new Set(items.map(i => i.user_id).filter(Boolean)));
     const profiles: Record<string, { full_name: string | null; email: string | null }> = {};
     if (userIds.length) {
       const { data: profs } = await admin.from('profiles').select('id,full_name,email').in('id', userIds);

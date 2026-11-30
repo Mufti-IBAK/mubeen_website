@@ -3,15 +3,20 @@ import { Exo_2, Lato } from "next/font/google";
 import "./globals.css";
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
-import Script from "next/script";
 import { SignUpModal } from "@/components/SignUpModal"; // Import the modal
 import { Toaster } from "@/components/ui/toaster";
 
 const fontHeading = Exo_2({ subsets: ["latin"], display: 'swap', variable: '--font-heading' });
 const fontBody = Lato({ subsets: ["latin"], display: 'swap', weight: ['400', '700'], variable: '--font-body' });
 
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://mubeenacademy.com";
+
 export const metadata: Metadata = {
-  title: "Mubeen Academy - Online Quran & Islamic Studies",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: "Mubeen Academy - Online Quran & Islamic Studies",
+    template: "%s | Mubeen Academy",
+  },
   description: "Join Mubeen Academy for comprehensive online Quran and Islamic studies. Expert teachers, flexible schedules, and structured learning for all ages.",
   keywords: ["Quran", "Islamic Studies", "Online Classes", "Mubeen Academy", "Tajweed", "Hifz"],
   authors: [{ name: "Mubeen Academy" }],
@@ -20,6 +25,7 @@ export const metadata: Metadata = {
     description: "Join Mubeen Academy for comprehensive online Quran and Islamic studies.",
     type: "website",
     siteName: "Mubeen Academy",
+    url: siteUrl,
   },
 };
 
@@ -35,7 +41,6 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           <Footer />
         </div>
         <Toaster />
-        <Script src="https://checkout.flutterwave.com/v3.js" strategy="beforeInteractive" />
       </body>
     </html>
   );

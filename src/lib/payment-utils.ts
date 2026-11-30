@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { SupabaseClient } from "@supabase/supabase-js";
 
 export interface RichPaymentMeta {
@@ -10,6 +11,97 @@ export interface RichPaymentMeta {
   flw_ref: string;
   narration: string;
   originator_account?: string;
+}
+
+/**
+ * Constant-time string comparison to prevent timing attacks on webhook hashes & HMAC signatures.
+ */
+export function safeEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Resolve server-side HMAC signing secret for payment summary tokens.
+ * Never falls back to a hardcoded string in production.
+ */
+export function getSummarySigningSecret(): string {
+  const secret =
+    process.env.SUMMARY_SIGNING_SECRET ||
+    process.env.FLUTTERWAVE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (secret) return secret;
+  if (process.env.NODE_ENV !== "production") {
+    return "dev-only-summary-secret";
+  }
+  throw new Error("Missing server signing secret for payment summary tokens");
+}
+
+const SUMMARY_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+export function signSummaryToken(payload: Record<string, unknown>): string {
+  const secret = getSummarySigningSecret();
+  const stamped = { ...payload, ts: Date.now() };
+  const b64 = Buffer.from(JSON.stringify(stamped), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(b64).digest("base64url");
+  return `${b64}.${sig}`;
+}
+
+export function verifySummaryToken(token: string): Record<string, any> | null {
+  if (!token || !token.includes(".")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [b64, sig] = parts;
+  if (!b64 || !sig) return null;
+
+  try {
+    const secret = getSummarySigningSecret();
+    const expectedSig = crypto
+      .createHmac("sha256", secret)
+      .update(b64)
+      .digest("base64url");
+    if (!safeEqual(sig, expectedSig)) return null;
+
+    const jsonStr = Buffer.from(b64, "base64url").toString("utf8");
+    const parsed = JSON.parse(jsonStr);
+    if (!parsed || typeof parsed !== "object") return null;
+
+    // Enforce token expiration
+    const ts = Number(parsed.ts || 0);
+    if (!ts || Date.now() - ts > SUMMARY_TOKEN_TTL_MS) {
+      return null;
+    }
+
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify a transaction directly with Flutterwave's API by transaction ID.
+ */
+export async function verifyFlutterwaveTransactionById(
+  secretKey: string,
+  transactionId: string | number
+): Promise<any | null> {
+  const idStr = String(transactionId).trim();
+  if (!/^\d+$/.test(idStr)) return null;
+
+  const res = await fetch(
+    `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(idStr)}/verify`,
+    {
+      headers: { Authorization: `Bearer ${secretKey}` },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) return null;
+  const json = await res.json().catch(() => null);
+  if (!json || json.status !== "success" || !json.data) return null;
+  return json.data;
 }
 
 /**
@@ -36,8 +128,58 @@ export interface VerificationResult {
 }
 
 /**
+ * Append-only audit log helper for public.payment_events.
+ * Never throws so audit logging failures don't break payment finalization.
+ */
+export async function logPaymentEvent(
+  admin: SupabaseClient,
+  event: {
+    enrollment_id?: number | null;
+    event_type:
+      | "initiated"
+      | "webhook_received"
+      | "verified"
+      | "activated"
+      | "renewed"
+      | "rejected_mismatch"
+      | "rejected_replay"
+      | "refunded"
+      | "sync_matched";
+    tx_ref?: string | null;
+    transaction_id?: string | null;
+    flw_ref?: string | null;
+    amount?: number | null;
+    currency?: string | null;
+    status?: string | null;
+    reason?: string | null;
+    actor_id?: string | null;
+    raw_meta?: Record<string, unknown>;
+  }
+): Promise<void> {
+  try {
+    await admin.from("payment_events").insert({
+      enrollment_id: event.enrollment_id ?? null,
+      event_type: event.event_type,
+      provider: "flutterwave",
+      tx_ref: event.tx_ref ?? null,
+      transaction_id: event.transaction_id ?? null,
+      flw_ref: event.flw_ref ?? null,
+      amount: event.amount ?? null,
+      currency: event.currency ?? null,
+      status: event.status ?? null,
+      reason: event.reason ?? null,
+      actor_id: event.actor_id ?? null,
+      raw_meta: event.raw_meta ?? {},
+    });
+  } catch (err) {
+    console.warn("Failed to write payment_events audit log:", err);
+  }
+}
+
+/**
  * Shared utility to finalize a payment in the database.
- * Updates enrollment status, records amount, stores rich metadata, and handles subscription expiry.
+ * Enforces replay protection, authoritative price/currency verification,
+ * atomic paid transition, and subscription expiry updates.
  */
 export async function finalizePayment(
   admin: SupabaseClient,
@@ -51,10 +193,44 @@ export async function finalizePayment(
     richMeta: RichPaymentMeta;
   }
 ): Promise<VerificationResult> {
-  // 1. Fetch the enrollment to get entity details and plan info
+  // 0. Basic sanity check on incoming payment figures
+  if (!Number.isFinite(params.amount) || params.amount <= 0) {
+    return { ok: false, error: "invalid_amount" };
+  }
+  if (!params.transactionId || !params.txRef) {
+    return { ok: false, error: "incomplete_payment_data" };
+  }
+
+  // 1. Replay Protection: ensure this Flutterwave transaction_id is not already used on another enrollment
+  const { data: existingTx } = await admin
+    .from("enrollments")
+    .select("id")
+    .eq("transaction_id", params.transactionId)
+    .neq("id", params.enrollmentId)
+    .maybeSingle();
+
+  if (existingTx) {
+    console.error(
+      `Security alert: Replay attempt detected for Flutterwave transaction_id=${params.transactionId} (already linked to enrollment #${existingTx.id}, attempted on #${params.enrollmentId})`
+    );
+    await logPaymentEvent(admin, {
+      enrollment_id: params.enrollmentId,
+      event_type: "rejected_replay",
+      tx_ref: params.txRef,
+      transaction_id: params.transactionId,
+      flw_ref: params.flwRef,
+      amount: params.amount,
+      currency: params.currency,
+      status: "rejected",
+      reason: `transaction_id already linked to enrollment #${existingTx.id}`,
+    });
+    return { ok: false, error: "transaction_already_used" };
+  }
+
+  // 2. Fetch the enrollment to get entity details and plan info
   const { data: enrollment, error: fetchErr } = await admin
     .from("enrollments")
-    .select("id, program_id, skill_id, type, status, payment_status, plan_id, subscription_type, expires_at")
+    .select("id, program_id, skill_id, type, status, payment_status, plan_id, amount, currency, subscription_type, expires_at, transaction_id")
     .eq("id", params.enrollmentId)
     .maybeSingle();
 
@@ -62,23 +238,27 @@ export async function finalizePayment(
     return { ok: false, error: "enrollment_not_found" };
   }
 
-  // Skip if already paid
-  if (enrollment.status === "active" || enrollment.payment_status === "paid") {
+  const isRenewal = params.txRef.startsWith("renew-");
+
+  // Idempotent skip if this exact transaction was already recorded, or if non-renewal is already paid
+  if (enrollment.transaction_id === params.transactionId) {
+    return { ok: true, enrollment_id: params.enrollmentId };
+  }
+  if (!isRenewal && (enrollment.status === "active" || enrollment.payment_status === "paid")) {
     return { ok: true, enrollment_id: params.enrollmentId };
   }
 
-  // 2. Perform authoritative price check and determine subscription type
+  // 3. Authoritative price & currency verification
   const kind = (enrollment.type || "program") as "program" | "skill" | "donation" | "other";
   const entityId = kind === "program" ? enrollment.program_id : enrollment.skill_id;
-  
+
   let subType = enrollment.subscription_type;
-  let planPrice: number | null = null;
-  let planCurrency: string | null = null;
+  let expectedPrice: number | null = null;
+  let expectedCurrency: string | null = null;
 
   if ((kind === "program" || kind === "skill") && entityId) {
-    // If we have a specific plan_id, use it; else look up by entity
     const query = admin.from("pricing_plans").select("price, currency, subscription_type");
-    
+
     if (enrollment.plan_id) {
       query.eq("id", enrollment.plan_id);
     } else {
@@ -88,36 +268,74 @@ export async function finalizePayment(
     const { data: plan } = await query.maybeSingle();
 
     if (plan) {
-      planPrice = Number(plan.price || 0);
-      planCurrency = plan.currency || "NGN";
+      expectedPrice = Number(plan.price || 0);
+      expectedCurrency = (plan.currency || "NGN").toUpperCase();
       if (!subType) subType = plan.subscription_type;
-      
-      // Strict price check log
-      if (params.amount < planPrice || params.currency !== planCurrency) {
-        console.warn(`Price check: Enrollment #${params.enrollmentId} paid ${params.amount} ${params.currency}, expected ${planPrice} ${planCurrency}`);
+    } else if (kind === "program") {
+      // Fallback to legacy program_plans if pricing_plans has no entry
+      const { data: legacyPlan } = await admin
+        .from("program_plans")
+        .select("price, currency")
+        .eq("program_id", entityId)
+        .eq("plan_type", "individual")
+        .is("family_size", null)
+        .maybeSingle();
+
+      if (legacyPlan) {
+        expectedPrice = Number((legacyPlan as any).price || 0);
+        expectedCurrency = ((legacyPlan as any).currency || "NGN").toUpperCase();
       }
+    }
+  } else if (enrollment.amount && Number(enrollment.amount) > 0) {
+    expectedPrice = Number(enrollment.amount);
+    expectedCurrency = (enrollment.currency || "NGN").toUpperCase();
+  }
+
+  const paidCurrency = (params.currency || "NGN").toUpperCase();
+
+  if (expectedPrice !== null && expectedPrice > 0) {
+    if (params.amount < expectedPrice || (expectedCurrency && paidCurrency !== expectedCurrency)) {
+      console.error(
+        `Security alert: Payment amount/currency mismatch on Enrollment #${params.enrollmentId}. Paid ${params.amount} ${paidCurrency}, expected >= ${expectedPrice} ${expectedCurrency}`
+      );
+      await logPaymentEvent(admin, {
+        enrollment_id: params.enrollmentId,
+        event_type: "rejected_mismatch",
+        tx_ref: params.txRef,
+        transaction_id: params.transactionId,
+        flw_ref: params.flwRef,
+        amount: params.amount,
+        currency: paidCurrency,
+        status: "rejected",
+        reason: `Expected >= ${expectedPrice} ${expectedCurrency}`,
+      });
+      return { ok: false, error: "amount_or_currency_mismatch" };
     }
   }
 
-  // 3. Expiry Logic for Subscriptions
+  // 4. Expiry Logic for Subscriptions
   let expiresAt = enrollment.expires_at;
-  if (subType && subType !== "once") {
-    const baseDate = expiresAt ? (new Date(expiresAt) > new Date() ? new Date(expiresAt) : new Date()) : new Date();
+  if (subType && subType !== "once" && subType !== "one-time") {
+    const baseDate = expiresAt
+      ? new Date(expiresAt) > new Date()
+        ? new Date(expiresAt)
+        : new Date()
+      : new Date();
     const nextExpiry = new Date(baseDate);
-    
+
     if (subType === "monthly") nextExpiry.setMonth(nextExpiry.getMonth() + 1);
     else if (subType === "yearly") nextExpiry.setFullYear(nextExpiry.getFullYear() + 1);
     else if (subType === "weekly") nextExpiry.setDate(nextExpiry.getDate() + 7);
-    
+
     expiresAt = nextExpiry.toISOString();
   }
 
-  // 4. Update the enrollment
-  const updatePayload: any = {
+  // 5. Conditional update to prevent double-activation races (webhook + redirect verify)
+  const updatePayload: Record<string, unknown> = {
     status: "active",
     payment_status: "paid",
     amount: params.amount,
-    currency: params.currency,
+    currency: paidCurrency,
     transaction_id: params.transactionId,
     tx_ref: params.txRef,
     flw_ref: params.flwRef,
@@ -128,15 +346,36 @@ export async function finalizePayment(
   if (expiresAt) updatePayload.expires_at = expiresAt;
   if (subType) updatePayload.subscription_type = subType;
 
-  const { error: updateErr } = await admin
+  let updateQuery = admin
     .from("enrollments")
     .update(updatePayload)
     .eq("id", params.enrollmentId);
+
+  if (isRenewal) {
+    // Prevent duplicate renewal processing for the same transaction_id
+    updateQuery = updateQuery.neq("transaction_id", params.transactionId);
+  } else {
+    updateQuery = updateQuery.neq("payment_status", "paid");
+  }
+
+  const { error: updateErr } = await updateQuery;
 
   if (updateErr) {
     console.error(`Failed to update enrollment #${params.enrollmentId}:`, updateErr);
     return { ok: false, error: updateErr.message };
   }
+
+  await logPaymentEvent(admin, {
+    enrollment_id: params.enrollmentId,
+    event_type: isRenewal ? "renewed" : "activated",
+    tx_ref: params.txRef,
+    transaction_id: params.transactionId,
+    flw_ref: params.flwRef,
+    amount: params.amount,
+    currency: paidCurrency,
+    status: "paid",
+    raw_meta: params.richMeta as unknown as Record<string, unknown>,
+  });
 
   return { ok: true, enrollment_id: params.enrollmentId };
 }

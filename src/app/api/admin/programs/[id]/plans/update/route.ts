@@ -68,9 +68,9 @@ export async function PUT(
     const service =
       process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
 
-    // Upsert individual plan (family_size null)
+    // Upsert unified pricing_plans entry for this program
     const existingRes = await fetch(
-      `${url}/rest/v1/program_plans?program_id=eq.${program_id}&plan_type=eq.individual&family_size=is.null&select=id`,
+      `${url}/rest/v1/pricing_plans?entity_type=eq.program&entity_id=eq.${program_id}&select=id`,
       {
         headers: {
           apikey: service as string,
@@ -82,7 +82,7 @@ export async function PUT(
     const existing = existingRes.ok ? await existingRes.json() : [];
     if (existing?.[0]?.id) {
       const up = await fetch(
-        `${url}/rest/v1/program_plans?id=eq.${existing[0].id}`,
+        `${url}/rest/v1/pricing_plans?id=eq.${existing[0].id}`,
         {
           method: "PATCH",
           headers: {
@@ -93,7 +93,6 @@ export async function PUT(
           body: JSON.stringify({
             price,
             currency,
-
             subscription_type,
           }),
         }
@@ -101,7 +100,7 @@ export async function PUT(
       if (!up.ok)
         return NextResponse.json({ error: "update_failed" }, { status: 500 });
     } else {
-      const ins = await fetch(`${url}/rest/v1/program_plans`, {
+      const ins = await fetch(`${url}/rest/v1/pricing_plans`, {
         method: "POST",
         headers: {
           apikey: service as string,
@@ -109,12 +108,10 @@ export async function PUT(
           "content-type": "application/json",
         },
         body: JSON.stringify({
-          program_id,
-          plan_type: "individual",
-          family_size: null,
+          entity_type: "program",
+          entity_id: program_id,
           price,
           currency,
-
           subscription_type,
         }),
       });

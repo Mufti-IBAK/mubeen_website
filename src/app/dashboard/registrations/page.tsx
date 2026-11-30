@@ -8,8 +8,6 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/use-toast";
 import { ensureAbsoluteUrl } from "@/lib/utils";
 
-declare const FlutterwaveCheckout: any;
-
 type Enrollment = {
   id: number;
   program_id: number;
@@ -167,54 +165,8 @@ export default function DashboardRegistrationsPage() {
     return [] as Enrollment[];
   }, []);
 
-  const payNow = async (e: Enrollment) => {
-    const p = programs[e.program_id];
-    const plan = (e.plan_id && plans[e.plan_id]) || null;
-    const price = e.amount ?? plan?.price ?? 0;
-    const currency = e.currency || plan?.currency || "NGN";
-    if (!price) {
-      return toast({
-        title: "Payment error",
-        description: "No price available for this enrollment.",
-        variant: "destructive",
-      });
-    }
-
-    // Get current user email for customer info
-    const { data: userData } = await supabase.auth.getUser();
-    const user = userData.user;
-    if (!user?.email) {
-      return toast({
-        title: "Authentication required",
-        description: "Please log in to continue with payment.",
-        variant: "destructive",
-      });
-    }
-
-    try {
-      FlutterwaveCheckout({
-        public_key: process.env.NEXT_PUBLIC_FLUTTERWAVE_PUBLIC_KEY,
-        tx_ref: String(e.id),
-        amount: price,
-        currency,
-        redirect_url: `/payment-success?ref=${e.id}`,
-        customer: {
-          email: user.email,
-          name: user.email.split("@")[0] || "Student",
-        },
-        customizations: {
-          title: "Mubeen Academy",
-          description: `Payment for ${p?.title || "Program"}`,
-          logo: "/logo.png",
-        },
-      });
-    } catch {
-      toast({
-        title: "Payment error",
-        description: "Unable to initiate payment. Please try again.",
-        variant: "destructive",
-      });
-    }
+  const payNow = (e: Enrollment) => {
+    router.push(`/payment?enrollment_id=${e.id}`);
   };
 
 

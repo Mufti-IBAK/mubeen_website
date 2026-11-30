@@ -69,10 +69,13 @@ export type Database = {
         Row: {
           amount: number | null
           checkout_id: string | null
+          completed_at: string | null
           course_id: number | null
           created_at: string | null
           currency: string | null
+          defer_active: boolean
           description: string | null
+          duration_months: number | null
           expires_at: string | null
           flw_ref: string | null
           form_data: Json | null
@@ -83,6 +86,8 @@ export type Database = {
           plan_id: number | null
           program_id: number | null
           program_title: string | null
+          refund_reference: string | null
+          refunded_at: string | null
           skill_id: number | null
           status: string
           subscription_type: string | null
@@ -98,10 +103,13 @@ export type Database = {
         Insert: {
           amount?: number | null
           checkout_id?: string | null
+          completed_at?: string | null
           course_id?: number | null
           created_at?: string | null
           currency?: string | null
+          defer_active?: boolean
           description?: string | null
+          duration_months?: number | null
           expires_at?: string | null
           flw_ref?: string | null
           form_data?: Json | null
@@ -112,6 +120,8 @@ export type Database = {
           plan_id?: number | null
           program_id?: number | null
           program_title?: string | null
+          refund_reference?: string | null
+          refunded_at?: string | null
           skill_id?: number | null
           status?: string
           subscription_type?: string | null
@@ -127,10 +137,13 @@ export type Database = {
         Update: {
           amount?: number | null
           checkout_id?: string | null
+          completed_at?: string | null
           course_id?: number | null
           created_at?: string | null
           currency?: string | null
+          defer_active?: boolean
           description?: string | null
+          duration_months?: number | null
           expires_at?: string | null
           flw_ref?: string | null
           form_data?: Json | null
@@ -141,6 +154,8 @@ export type Database = {
           plan_id?: number | null
           program_id?: number | null
           program_title?: string | null
+          refund_reference?: string | null
+          refunded_at?: string | null
           skill_id?: number | null
           status?: string
           subscription_type?: string | null
@@ -173,6 +188,83 @@ export type Database = {
             columns: ["skill_id"]
             isOneToOne: false
             referencedRelation: "skills"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      newsletter_signups: {
+        Row: {
+          created_at: string
+          email: string
+          id: number
+        }
+        Insert: {
+          created_at?: string
+          email: string
+          id?: never
+        }
+        Update: {
+          created_at?: string
+          email?: string
+          id?: never
+        }
+        Relationships: []
+      }
+      payment_events: {
+        Row: {
+          actor_id: string | null
+          amount: number | null
+          created_at: string
+          currency: string | null
+          enrollment_id: number | null
+          event_type: string
+          flw_ref: string | null
+          id: number
+          provider: string
+          raw_meta: Json
+          reason: string | null
+          status: string | null
+          transaction_id: string | null
+          tx_ref: string | null
+        }
+        Insert: {
+          actor_id?: string | null
+          amount?: number | null
+          created_at?: string
+          currency?: string | null
+          enrollment_id?: number | null
+          event_type: string
+          flw_ref?: string | null
+          id?: never
+          provider?: string
+          raw_meta?: Json
+          reason?: string | null
+          status?: string | null
+          transaction_id?: string | null
+          tx_ref?: string | null
+        }
+        Update: {
+          actor_id?: string | null
+          amount?: number | null
+          created_at?: string
+          currency?: string | null
+          enrollment_id?: number | null
+          event_type?: string
+          flw_ref?: string | null
+          id?: never
+          provider?: string
+          raw_meta?: Json
+          reason?: string | null
+          status?: string | null
+          transaction_id?: string | null
+          tx_ref?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payment_events_enrollment_id_fkey"
+            columns: ["enrollment_id"]
+            isOneToOne: false
+            referencedRelation: "enrollments"
             referencedColumns: ["id"]
           },
         ]
@@ -685,12 +777,12 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -714,11 +806,11 @@ export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -739,11 +831,11 @@ export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -764,11 +856,11 @@ export type Enums<
   DefaultSchemaEnumNameOrOptions extends
     | keyof DefaultSchema["Enums"]
     | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaEnumNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -781,11 +873,11 @@ export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
     | keyof DefaultSchema["CompositeTypes"]
     | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never = never,
+    : never) = never,
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }

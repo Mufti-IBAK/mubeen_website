@@ -1,8 +1,15 @@
+import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { ProgramCard, Program } from "@/components/ProgramCard";
 import React from "react";
 
-export const revalidate = 0;
+export const revalidate = 120;
+
+export const metadata: Metadata = {
+  title: "Programs",
+  description:
+    "Explore Mubeen Academy's structured online Quran and Islamic Studies programs.",
+};
 
 async function ProgramsPage(): Promise<React.JSX.Element> {
   let programs: (Program & { price_start?: string })[] = [];
@@ -15,7 +22,6 @@ async function ProgramsPage(): Promise<React.JSX.Element> {
       .select("*")
       .order("is_flagship", { ascending: false });
 
-    if (error) throw error;
     if (error) throw error;
 
     // Unified Pricing Check (pricing_plans)

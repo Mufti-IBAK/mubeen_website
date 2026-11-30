@@ -25,7 +25,7 @@ export default function LoginPage() {
       const m = params.get("mode");
       if (m === "signup") setMode("signup");
       const n = params.get("next");
-      if (n && n.startsWith("/")) setNextDest(n);
+      if (n && n.startsWith("/") && !n.startsWith("//")) setNextDest(n);
     }
   }, []);
 

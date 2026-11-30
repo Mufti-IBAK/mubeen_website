@@ -1,21 +1,21 @@
 import React from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { verifySummaryToken } from '@/lib/payment-utils';
 
 export default async function PaymentSummary({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
   const token = sp.token || '';
-  // Token is a base64(JSON) + HMAC in query, handled by API; if missing, show error
-  if (!token) {
-    return <div className="min-h-screen flex items-center justify-center text-[hsl(var(--muted-foreground))]">Invalid or missing summary token.</div>;
+  const data = verifySummaryToken(token);
+  if (!data) {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-6 text-center text-[hsl(var(--muted-foreground))]">
+        Invalid or expired payment summary link. Please return to the payment page and try again.
+      </div>
+    );
   }
-  // token format: b64payload.b64sig; payload contains fields
-  const [b64,] = token.split('.');
-  const jsonStr = Buffer.from(b64, 'base64').toString('utf8');
-  let data: any = {};
-  try { data = JSON.parse(jsonStr); } catch {}
   const full_name = data.full_name || '';
   const email = data.email || '';
-  const kind = data.kind as ('program'|'donation'|'other');
+  const kind = data.kind as ('program'|'skill'|'donation'|'other');
   const amountToken = String(data.amount || '');
   let amount = amountToken;
   let currency = data.currency || 'NGN';
@@ -23,22 +23,32 @@ export default async function PaymentSummary({ searchParams }: { searchParams: P
   const description = data.description || '';
   const enrollment_id = data.enrollment_id || data.se || '';
 
-  // For program payments, fetch authoritative price from program_plans
+  // For program payments, fetch authoritative price from pricing_plans (fallback to program_plans)
   if (program_id) {
-    const { data: plan } = await supabase
-      .from('program_plans')
+    const { data: unifiedPlan } = await supabase
+      .from('pricing_plans')
       .select('price,currency')
-      .eq('program_id', program_id)
-      .eq('plan_type', 'individual')
-      .is('family_size', null)
+      .eq('entity_type', 'program')
+      .eq('entity_id', program_id)
       .maybeSingle();
-    if (plan) {
-      amount = String(Number((plan as any).price || 0));
-      currency = (plan as any).currency || currency;
+
+    if (unifiedPlan) {
+      amount = String(Number((unifiedPlan as any).price || 0));
+      currency = (unifiedPlan as any).currency || currency;
+    } else {
+      const { data: plan } = await supabase
+        .from('program_plans')
+        .select('price,currency')
+        .eq('program_id', program_id)
+        .eq('plan_type', 'individual')
+        .is('family_size', null)
+        .maybeSingle();
+      if (plan) {
+        amount = String(Number((plan as any).price || 0));
+        currency = (plan as any).currency || currency;
+      }
     }
   }
-
-  const proceed = async () => {};
 
   // Load program card for UX
   let program: any = null;

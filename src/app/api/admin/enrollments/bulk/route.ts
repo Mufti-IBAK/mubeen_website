@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
+import { requireAdmin } from "@/lib/admin-auth";
 
 // Bulk admin actions for enrollments using service role and RPC.
 // Body: { action: 'mark_paid'|'refund'|'transfer', ids: number[], target_program_id?: number }
@@ -11,33 +11,9 @@ function getEnv(name: string, fallback?: string) {
   return v as string;
 }
 
-async function isAdminFromCookies() {
-  const cookieStore = await cookies();
-  const accessToken = cookieStore.get('sb:token')?.value || cookieStore.get('sb-access-token')?.value;
-  if (!accessToken) return false;
-  const supabaseUrl = getEnv('NEXT_PUBLIC_SUPABASE_URL');
-  const anonKey = getEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', process.env.SUPABASE_ANON_KEY);
-
-  const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` },
-    cache: 'no-store',
-  });
-  if (!userRes.ok) return false;
-  const user = await userRes.json();
-
-  const service = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
-  const profRes = await fetch(`${supabaseUrl}/rest/v1/profiles?id=eq.${user.id}&select=role`, {
-    headers: { apikey: service as string, Authorization: `Bearer ${service}`, accept: 'application/json' },
-    cache: 'no-store',
-  });
-  if (!profRes.ok) return false;
-  const prof = await profRes.json();
-  return (prof?.[0]?.role === 'admin' || prof?.[0]?.role === 'super_admin');
-}
-
 export async function POST(req: NextRequest) {
   try {
-    const admin = await isAdminFromCookies();
+    const admin = await requireAdmin(req);
     if (!admin) return NextResponse.json({ error: 'forbidden' }, { status: 403 });
 
     const body = await req.json();
@@ -89,14 +65,24 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'refund') {
-      // For each id: if transaction_id exists, call Flutterwave refund (via existing refund endpoint)
-      const flwRoute = new URL('/api/admin/refund', getEnv('NEXT_PUBLIC_SITE_URL', 'http://localhost:3000')).toString();
+      // Forward admin auth cookie/header to /api/admin/refund
+      const flwRoute = new URL('/api/admin/refund', getEnv('NEXT_PUBLIC_SITE_URL', req.nextUrl.origin)).toString();
+      const cookieHeader = req.headers.get('cookie') || '';
+      const authHeader = req.headers.get('authorization') || '';
       await Promise.all(ids.map(async (id) => {
         // Fetch enrollment to get transaction_id and amount
         const rSel = await rest(`/rest/v1/enrollments?id=eq.${id}&select=transaction_id,amount`);
         const row = (await rSel.json())?.[0];
         if (row?.transaction_id) {
-          const r = await fetch(flwRoute, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enrollment_id: id, transaction_id: row.transaction_id, amount: row.amount || undefined }) });
+          const r = await fetch(flwRoute, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(cookieHeader ? { cookie: cookieHeader } : {}),
+              ...(authHeader ? { authorization: authHeader } : {}),
+            },
+            body: JSON.stringify({ enrollment_id: id, transaction_id: row.transaction_id, amount: row.amount || undefined }),
+          });
           results[id] = { ok: r.ok };
         } else {
           const r = await rest(`/rest/v1/enrollments?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify({ payment_status: 'refunded' }) });

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { supabase } from '@/lib/supabaseClient';
 import { notFound } from 'next/navigation';
 import Image from 'next/image';
@@ -5,6 +6,29 @@ import Link from 'next/link';
 import React from 'react';
 
 export const dynamic = 'force-dynamic';
+
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  const { slug } = await params;
+  const { data: program } = await supabase
+    .from('programs')
+    .select('title, description, image_url')
+    .eq('slug', slug)
+    .maybeSingle();
+
+  if (!program) {
+    return { title: 'Program Not Found' };
+  }
+
+  return {
+    title: program.title,
+    description: program.description || `Enroll in ${program.title} at Mubeen Academy.`,
+    openGraph: {
+      title: program.title,
+      description: program.description || `Enroll in ${program.title} at Mubeen Academy.`,
+      ...(program.image_url ? { images: [{ url: program.image_url, alt: program.title }] } : {}),
+    },
+  };
+}
 
 export default async function ProgramDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;

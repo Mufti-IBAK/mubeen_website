@@ -1,15 +1,16 @@
-import { Suspense } from "react";
-import { connection } from "next/server";
-import ClientPage from "./ClientPage";
+import { redirect } from "next/navigation";
 
-export default async function PaymentGuidePage({ searchParams }: { searchParams: Promise<{ draft?: string; plan?: string }> }) {
-  await connection();
+export const dynamic = "force-dynamic";
+
+export default async function PaymentGuideRedirectPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ enrollment_id?: string; se?: string }>;
+}) {
   const sp = await searchParams;
-  const draftId = sp?.draft ? Number(sp.draft) : 0;
-  const planId = sp?.plan ? Number(sp.plan) : 0;
-  return (
-    <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-[hsl(var(--muted-foreground))]">Loading…</div>}>
-      <ClientPage draftId={draftId} planId={planId} />
-    </Suspense>
-  );
+  const enrollmentId = sp?.enrollment_id || sp?.se;
+  if (enrollmentId) {
+    redirect(`/payment?enrollment_id=${encodeURIComponent(enrollmentId)}`);
+  }
+  redirect("/payment");
 }

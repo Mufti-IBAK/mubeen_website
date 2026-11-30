@@ -11,15 +11,16 @@ import { CoursesSlider } from "@/components/home/CoursesSlider";
 import { SkillsSlider } from "@/components/home/SkillsSlider";
 import { Program } from "@/components/ProgramCard";
 
+export const revalidate = 300;
+
 export default async function HomePage() {
-  // Fetch testimonials and quotes concurrently
-  const [testimonialsResult, quotesResult, programsResult, plansResult, skillsResult, skillPlansResult] = await Promise.all([
+  // Fetch testimonials, quotes, programs, skills, and unified pricing plans concurrently
+  const [testimonialsResult, quotesResult, programsResult, skillsResult, pricingResult] = await Promise.all([
     supabase.from('testimonials').select('*'),
     supabase.from('quotes').select('*'),
     supabase.from('programs').select('*').order('is_flagship', { ascending: false }),
-    supabase.from('program_plans').select('program_id, price, currency'),
     supabase.from('skills').select('*').order('is_flagship', { ascending: false }),
-    supabase.from('skill_plans').select('skill_id, price, currency'),
+    supabase.from('pricing_plans').select('entity_type, entity_id, price, currency'),
   ]);
 
   if ((testimonialsResult as any)?.error) {
@@ -32,41 +33,42 @@ export default async function HomePage() {
   const testimonials: Testimonial[] = ((testimonialsResult as any)?.data ?? []) as Testimonial[];
   const quotes: Quote[] = ((quotesResult as any)?.data ?? []) as Quote[];
 
-  // Prepare programs with prices
-  const rawPrograms = ((programsResult as any)?.data ?? []) as Program[];
-  const plans = ((plansResult as any)?.data ?? []) as any[];
+  // Build lowest starting price maps from unified pricing_plans
+  const allPlans = ((pricingResult as any)?.data ?? []) as Array<{
+    entity_type: string;
+    entity_id: number;
+    price: number;
+    currency: string;
+  }>;
+
   const plansMap: Record<number, number> = {};
   const currencyMap: Record<number, string> = {};
-  
-  if (plans) {
-    plans.forEach((p: any) => {
-      if (!plansMap[p.program_id] || p.price < plansMap[p.program_id]) {
-        plansMap[p.program_id] = p.price;
-        currencyMap[p.program_id] = p.currency;
+  const skillPlansMap: Record<number, number> = {};
+  const skillCurrencyMap: Record<number, string> = {};
+
+  for (const p of allPlans) {
+    const price = Number(p.price || 0);
+    if (price <= 0) continue;
+    if (p.entity_type === 'program') {
+      if (!plansMap[p.entity_id] || price < plansMap[p.entity_id]) {
+        plansMap[p.entity_id] = price;
+        currencyMap[p.entity_id] = p.currency || 'NGN';
       }
-    });
+    } else if (p.entity_type === 'skill') {
+      if (!skillPlansMap[p.entity_id] || price < skillPlansMap[p.entity_id]) {
+        skillPlansMap[p.entity_id] = price;
+        skillCurrencyMap[p.entity_id] = p.currency || 'NGN';
+      }
+    }
   }
 
+  const rawPrograms = ((programsResult as any)?.data ?? []) as Program[];
   const programs = rawPrograms.map(p => ({
     ...p,
     price_start: plansMap[p.id] ? `${currencyMap[p.id]} ${plansMap[p.id].toLocaleString()}` : undefined
   }));
 
-  // Prepare skills with prices
   const rawSkills = ((skillsResult as any)?.data ?? []) as Program[];
-  const skillPlans = ((skillPlansResult as any)?.data ?? []) as any[];
-  const skillPlansMap: Record<number, number> = {};
-  const skillCurrencyMap: Record<number, string> = {};
-  
-  if (skillPlans) {
-    skillPlans.forEach((p: any) => {
-      if (!skillPlansMap[p.skill_id] || p.price < skillPlansMap[p.skill_id]) {
-        skillPlansMap[p.skill_id] = p.price;
-        skillCurrencyMap[p.skill_id] = p.currency;
-      }
-    });
-  }
-
   const skills = rawSkills.map(p => ({
     ...p,
     price_start: skillPlansMap[p.id] ? `${skillCurrencyMap[p.id]} ${skillPlansMap[p.id].toLocaleString()}` : undefined

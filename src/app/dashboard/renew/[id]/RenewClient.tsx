@@ -44,27 +44,34 @@ export default function RenewCheckout() {
     setLoading(true);
     try {
       const { data: session } = await supabase.auth.getSession();
-      const res = await fetch('/api/payment/initialize', {
+      const kind = enrollment.program_id ? 'program' : 'skill';
+      const res = await fetch('/api/payments/initiate', {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.session?.access_token}`
+          ...(session.session?.access_token
+            ? { Authorization: `Bearer ${session.session.access_token}` }
+            : {}),
         },
         body: JSON.stringify({
+          enrollment_id: enrollment.id,
+          kind,
+          program_id: enrollment.program_id || undefined,
+          skill_id: enrollment.skill_id || undefined,
           amount: plan.price,
           currency: plan.currency,
           email: enrollment.user_email,
-          name: enrollment.user_name,
-          tx_ref: `renew-${enrollment.id}-${Date.now()}`,
-          meta: {
-            enrollment_id: enrollment.id,
-            type: 'renewal'
-          }
-        })
+          full_name: enrollment.user_name || 'Student',
+          is_renewal: true,
+          response_mode: 'json',
+        }),
       });
-      const { url } = await res.json();
-      if (url) window.location.href = url;
-      else throw new Error("Could not initialize payment");
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.url) {
+        window.location.href = json.url;
+      } else {
+        throw new Error(json?.error || "Could not initialize payment");
+      }
     } catch (e: any) {
       alert(e.message);
       setLoading(false);

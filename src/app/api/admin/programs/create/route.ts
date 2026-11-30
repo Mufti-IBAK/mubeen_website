@@ -141,11 +141,11 @@ export async function POST(req: NextRequest) {
         body: JSON.stringify({ program_id: row?.id, form_type: 'individual', schema })
       });
 
-      // Ensure a default Individual plan exists as well (so payment works end-to-end)
-      await fetch(`${url}/rest/v1/program_plans`, {
+      // Ensure a default pricing_plans entry exists so payment works end-to-end
+      await fetch(`${url}/rest/v1/pricing_plans`, {
         method: 'POST',
         headers: { apikey: service as string, Authorization: `Bearer ${service}`, 'content-type': 'application/json', Prefer: 'resolution=merge-duplicates' },
-        body: JSON.stringify({ program_id: row?.id, plan_type: 'individual', family_size: null, price: 0, currency: 'NGN', duration_months: 3 })
+        body: JSON.stringify({ entity_type: 'program', entity_id: row?.id, price: 0, currency: 'NGN', subscription_type: 'monthly' })
       });
     } catch {}
 

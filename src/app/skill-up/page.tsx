@@ -1,8 +1,15 @@
+import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { ProgramCard, Program } from "@/components/ProgramCard";
 import React from "react";
 
-export const revalidate = 0;
+export const revalidate = 120;
+
+export const metadata: Metadata = {
+  title: "Skill-Up Programs",
+  description:
+    "Discover practical skill-up courses and workshops at Mubeen Academy.",
+};
 
 async function ProgramsPage(): Promise<React.JSX.Element> {
   let programs: (Program & { price_start?: string })[] = [];

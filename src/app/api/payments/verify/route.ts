@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { finalizePayment, constructRichMeta } from "@/lib/payment-utils";
+import {
+  finalizePayment,
+  constructRichMeta,
+  verifyFlutterwaveTransactionById,
+} from "@/lib/payment-utils";
 
 function reqEnv(name: string) {
   const v = process.env[name];
@@ -8,39 +12,46 @@ function reqEnv(name: string) {
   return v;
 }
 
-// Helper to list transactions by email
+// Helper to list recent successful transactions by email
 async function findTransactionByEmail(secret: string, email: string) {
   const url = `https://api.flutterwave.com/v3/transactions?customer_email=${encodeURIComponent(
     email
-  )}&status=successful&limit=5`;
-  console.log(`Searching FLW by email: ${email}`);
+  )}&status=successful&limit=10`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${secret}` },
+    cache: "no-store",
   });
-  const json = await res.json().catch((e) => {
-    console.error("FLW Email Search JSON Error:", e);
-    return {};
-  });
-  console.log(`FLW Search Result for ${email}:`, JSON.stringify(json));
-  return json.data || [];
+  if (!res.ok) return [];
+  const json = await res.json().catch(() => ({}));
+  return Array.isArray(json.data) ? json.data : [];
 }
 
 async function verifyWithFlutterwaveByRef(secret: string, tx_ref: string) {
-  console.log(`Verifying Ref: ${tx_ref}`);
   const res = await fetch(
     `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(
       tx_ref
     )}`,
-    { headers: { Authorization: `Bearer ${secret}` } }
+    {
+      headers: { Authorization: `Bearer ${secret}` },
+      cache: "no-store",
+    }
   );
+  if (!res.ok) return null;
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    // If Verify by Ref fails, it returns 404 or 400.
-    // We return null to signal "not found by ref" so caller can try fallback
-    return null;
-  }
-  const data = json?.data || {};
-  return data; // { status, id, amount, currency, tx_ref }
+  if (json?.status !== "success" || !json?.data) return null;
+  return json.data;
+}
+
+function candidateMatchesEnrollment(candidate: any, enrollmentId: number): boolean {
+  const ref = String(candidate?.tx_ref || "");
+  const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(ref);
+  if (m && Number(m[1]) === enrollmentId) return true;
+
+  const metaId =
+    candidate?.meta?.enrollment_id ?? candidate?.meta?.success_enroll_id;
+  if (metaId !== undefined && Number(metaId) === enrollmentId) return true;
+
+  return false;
 }
 
 export async function GET(req: NextRequest) {
@@ -48,89 +59,95 @@ export async function GET(req: NextRequest) {
     const url = new URL(req.url);
     const tx_ref =
       url.searchParams.get("tx_ref") || url.searchParams.get("ref");
-    const idParam = url.searchParams.get("id"); // explicit enrollment id
+    const idParam = url.searchParams.get("id");
 
     let enrollmentId = 0;
     if (idParam) {
       enrollmentId = Number(idParam);
     } else if (tx_ref) {
-      // Map tx_ref -> enrollment id
-      // Support both old 'se-' and new 'er-' prefixes
-      const m = /^(?:se|er)-(\d+)(?:-|$)/.exec(tx_ref);
+      const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(tx_ref);
       if (m) enrollmentId = Number(m[1]);
     }
 
-    if (!enrollmentId && !tx_ref)
+    if (!enrollmentId || Number.isNaN(enrollmentId)) {
       return NextResponse.json(
-        { ok: false, error: "missing_id_or_ref" },
+        { ok: false, error: "missing_or_invalid_id" },
         { status: 400 }
       );
+    }
 
     const FLW_SK = reqEnv("FLUTTERWAVE_SECRET_KEY");
     const SUPABASE_URL = reqEnv("NEXT_PUBLIC_SUPABASE_URL");
     const SERVICE = reqEnv("SUPABASE_SERVICE_ROLE_KEY");
     const admin = createClient(SUPABASE_URL, SERVICE);
 
-    // Fetch row from unified enrollments table
     const { data: row } = await admin
       .from("enrollments")
-      .select("id, program_id, status, user_email")
+      .select("id, program_id, skill_id, status, payment_status, user_email, tx_ref, transaction_id")
       .eq("id", enrollmentId)
       .maybeSingle();
-    if (!row)
+
+    if (!row) {
       return NextResponse.json(
         { ok: false, error: "not_found" },
         { status: 404 }
       );
-    if ((row as any).status === "paid" || (row as any).status === "active")
+    }
+    const isRenewal = Boolean(tx_ref?.startsWith("renew-"));
+    if (
+      !isRenewal &&
+      ((row as any).status === "paid" ||
+        (row as any).status === "active" ||
+        (row as any).payment_status === "paid")
+    ) {
       return NextResponse.json({ ok: true, status: "paid", id: enrollmentId });
-
-    // Verify with Flutterwave
-    let data = null;
-
-    // 1. Try by Reference if we have one
-    if (tx_ref) {
-      data = await verifyWithFlutterwaveByRef(FLW_SK, tx_ref);
     }
 
-    // 2. Strategic Fallback
-    let debugInfo: any = { candidates: 0 };
+    // 1. Verify with Flutterwave by reference (preferring stored tx_ref or matching query tx_ref)
+    let data: any = null;
+    const refToVerify = tx_ref || (row as any).tx_ref;
+    if (refToVerify) {
+      const candidate = await verifyWithFlutterwaveByRef(FLW_SK, refToVerify);
+      if (
+        candidate &&
+        candidate.status === "successful" &&
+        candidateMatchesEnrollment(candidate, enrollmentId)
+      ) {
+        data = candidate;
+      }
+    }
+
+    // 2. Scoped Fallback: only match a successful transaction for this email that explicitly belongs to this enrollmentId
     if ((!data || data.status !== "successful") && (row as any).user_email) {
-      console.log("Entering Strategic Fallback for:", (row as any).user_email);
       const candidates = await findTransactionByEmail(
         FLW_SK,
         (row as any).user_email
       );
 
-      debugInfo.candidates = candidates.length;
-      debugInfo.email = (row as any).user_email;
+      for (const candidate of candidates) {
+        if (candidate?.status !== "successful" || !candidate?.id) continue;
+        if (!candidateMatchesEnrollment(candidate, enrollmentId)) continue;
 
-      if (candidates && candidates.length > 0) {
-        const bestMatch = candidates[0]; // Recent is first
-        console.log(
-          "Candidate found:",
-          bestMatch.id,
-          bestMatch.status,
-          bestMatch.amount
+        // Confirm this transaction ID hasn't already been used on another enrollment
+        const { data: alreadyUsed } = await admin
+          .from("enrollments")
+          .select("id")
+          .eq("transaction_id", String(candidate.id))
+          .neq("id", enrollmentId)
+          .maybeSingle();
+        if (alreadyUsed) continue;
+
+        const verified = await verifyFlutterwaveTransactionById(
+          FLW_SK,
+          candidate.id
         );
-        debugInfo.firstCandidate = { id: bestMatch.id, status: bestMatch.status, amount: bestMatch.amount };
-        
-        if (bestMatch.status === "successful") {
-          // We need full verification details for rich meta, so verify this ID directly to get full payload?
-          // usually the list endpoint doesn't return everything (like card issuer).
-          // So let's verify by ID.
-          const resVerify = await fetch(
-            `https://api.flutterwave.com/v3/transactions/${bestMatch.id}/verify`,
-            {
-              headers: { Authorization: `Bearer ${FLW_SK}` },
-            }
-          );
-          const jsonVerify = await resVerify.json();
-          debugInfo.verifyStatus = jsonVerify.status;
-          
-          if (jsonVerify.status === "success") {
-            data = jsonVerify.data;
-          }
+        if (
+          verified &&
+          verified.status === "successful" &&
+          candidateMatchesEnrollment(verified, enrollmentId)
+        ) {
+          data = verified;
+          break;
         }
       }
     }
@@ -141,15 +158,12 @@ export async function GET(req: NextRequest) {
           ok: false,
           error: "payment_validation_failed",
           details:
-            "Flutterwave returned no valid successful transaction for this Ref or Email.",
-            debug: debugInfo
+            "No verified successful Flutterwave transaction was found for this enrollment.",
         },
         { status: 400 }
       );
     }
 
-    // Strict Data Check: User insists on "these information"
-    // We enforce that we have an FLW ID and a Ref.
     if (!data.id || !data.tx_ref) {
       return NextResponse.json(
         {
@@ -163,34 +177,9 @@ export async function GET(req: NextRequest) {
 
     const amount = Number(data.amount || 0);
     const currency = String(data.currency || "NGN");
-
-    // Strict price check against individual plan if available
-    let priceOk = true;
-    if ((row as any).program_id) {
-      const pid = (row as any).program_id as number;
-      const { data: plan } = await admin
-        .from("program_plans")
-        .select("price,currency")
-        .eq("program_id", pid)
-        .eq("plan_type", "individual")
-        .is("family_size", null)
-        .maybeSingle();
-      if (plan) {
-        const expected = Number((plan as any).price || 0);
-        const ec = (plan as any).currency || "NGN";
-        priceOk = expected > 0 && amount === expected && currency === ec;
-      }
-    }
-    if (!priceOk)
-      return NextResponse.json(
-        { ok: false, error: "amount_mismatch" },
-        { status: 400 }
-      );
-
-    // Construct Rich Metadata via shared helper
     const richMeta = constructRichMeta(data);
 
-    // Update row as paid/active with Rich Data
+    // finalizePayment enforces replay protection + authoritative pricing_plans/program_plans check
     const { ok: finalOk, error: finalErr } = await finalizePayment(admin, {
       enrollmentId,
       amount,
@@ -198,27 +187,34 @@ export async function GET(req: NextRequest) {
       transactionId: String(data.id),
       flwRef: data.flw_ref,
       txRef: data.tx_ref,
-      richMeta
+      richMeta,
     });
 
     if (!finalOk) {
+      const isClientErr =
+        finalErr === "amount_or_currency_mismatch" ||
+        finalErr === "transaction_already_used" ||
+        finalErr === "invalid_amount";
       console.error("Payment finalization failed:", finalErr);
       return NextResponse.json(
-        { ok: false, error: "update_failed", details: finalErr },
-        { status: 500 }
+        { ok: false, error: finalErr || "update_failed" },
+        { status: isClientErr ? 400 : 500 }
       );
     }
 
-    console.log(`✅ Enrollment #${enrollmentId} verified and updated to PAID via shared utility`);
-    return NextResponse.json({ 
-      ok: true, 
-      status: "paid", 
+    console.log(
+      `✅ Enrollment #${enrollmentId} verified and updated to PAID via shared utility`
+    );
+    return NextResponse.json({
+      ok: true,
+      status: "paid",
       id: enrollmentId,
-      message: "Payment verified and status updated successfully"
+      message: "Payment verified and status updated successfully",
     });
   } catch (e: any) {
+    console.error("Payment verify error:", e?.message || e);
     return NextResponse.json(
-      { ok: false, error: e?.message || "server_error" },
+      { ok: false, error: "server_error" },
       { status: 500 }
     );
   }

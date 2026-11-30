@@ -251,7 +251,7 @@ export default function AdminSkillsEditClient({
             </p>
           </div>
           <div className="flex gap-2">
-            <Link href={`/admin/skill-up/${id}/forms`} className="btn-outline">
+            <Link href={`/admin/skills/${id}/forms`} className="btn-outline">
               Build Forms
             </Link>
             <Link href="/admin/pricing" className="btn-primary">

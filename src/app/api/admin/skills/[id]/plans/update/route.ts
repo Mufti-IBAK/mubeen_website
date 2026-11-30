@@ -63,28 +63,32 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    // Upsert plan
-    // Check if exists
+    // Upsert unified pricing_plans entry for this skill
+    const subscriptionType = String(body?.subscription_type || "monthly");
     const { data: existing } = await admin
-      .from("skill_plans")
+      .from("pricing_plans")
       .select("id")
-      .eq("skill_id", skillId)
+      .eq("entity_type", "skill")
+      .eq("entity_id", skillId)
       .maybeSingle();
 
     if (existing) {
       const { error } = await admin
-        .from("skill_plans")
+        .from("pricing_plans")
         .update({
           price: body.price,
-          currency: body.currency,
+          currency: body.currency || "NGN",
+          subscription_type: subscriptionType,
         })
         .eq("id", existing.id);
       if (error) throw error;
     } else {
-      const { error } = await admin.from("skill_plans").insert({
-        skill_id: skillId,
+      const { error } = await admin.from("pricing_plans").insert({
+        entity_type: "skill",
+        entity_id: skillId,
         price: body.price,
-        currency: body.currency,
+        currency: body.currency || "NGN",
+        subscription_type: subscriptionType,
       });
       if (error) throw error;
     }

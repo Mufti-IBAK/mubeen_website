@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import { finalizePayment, constructRichMeta } from "@/lib/payment-utils";
 
 function getEnv(name: string) {
   const v = process.env[name];
@@ -98,34 +99,19 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
-        const richMeta = {
-          bank_name: tx.meta.bankname || tx.account?.bank_name || "N/A",
-          originator_name: tx.meta.originatorname || tx.customer?.name || "N/A",
-          payment_type: tx.payment_type || "N/A",
-          ip_address: tx.ip || "N/A",
-          created_at: tx.created_at,
-          paid_at: tx.created_at,
-          flw_ref: tx.flw_ref,
-          narration: tx.narration || "Mubeen Academy",
-          originator_account: tx.meta.originatoraccountnumber || "N/A",
-        };
+        const richMeta = constructRichMeta(tx);
 
-        const { error: updateErr } = await admin
-          .from("enrollments")
-          .update({
-            tx_ref: tx.tx_ref,
-            transaction_id: String(tx.id),
-            flw_ref: tx.flw_ref,
-            amount: Number(tx.amount),
-            currency: tx.currency,
-            payment_status: "paid",
-            status: "active",
-            payment_meta: richMeta,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", enrollId);
+        const { ok: finalOk } = await finalizePayment(admin, {
+          enrollmentId: enrollId,
+          amount: Number(tx.amount),
+          currency: String(tx.currency || "NGN"),
+          transactionId: String(tx.id),
+          flwRef: String(tx.flw_ref || ""),
+          txRef: String(tx.tx_ref || ""),
+          richMeta,
+        });
 
-        if (updateErr) {
+        if (!finalOk) {
           errors++;
         } else {
           if (existing.payment_status === "paid") {

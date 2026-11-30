@@ -1,8 +1,40 @@
+import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { notFound } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
 import React from "react";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  const { data: skill } = await supabase
+    .from("skills")
+    .select("title, description, image_url")
+    .eq("slug", slug)
+    .maybeSingle();
+
+  if (!skill) {
+    return { title: "Skill Program Not Found" };
+  }
+
+  return {
+    title: skill.title,
+    description:
+      skill.description || `Enroll in ${skill.title} at Mubeen Academy.`,
+    openGraph: {
+      title: skill.title,
+      description:
+        skill.description || `Enroll in ${skill.title} at Mubeen Academy.`,
+      ...(skill.image_url
+        ? { images: [{ url: skill.image_url, alt: skill.title }] }
+        : {}),
+    },
+  };
+}
 
 async function PriceInfo({ entityId }: { entityId: number }) {
   const { data: plan } = await supabase

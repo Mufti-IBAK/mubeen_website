@@ -204,10 +204,8 @@ export async function POST(req: NextRequest) {
         }),
       });
 
-      // Ensure a default Individual plan exists as well (so payment works end-to-end)
-      // Using 'skill_plans' table
-      // Removed duration_months as per request
-      await fetch(`${url}/rest/v1/skill_plans`, {
+      // Ensure a default pricing_plans entry exists so payment works end-to-end
+      await fetch(`${url}/rest/v1/pricing_plans`, {
         method: "POST",
         headers: {
           apikey: service as string,
@@ -216,11 +214,11 @@ export async function POST(req: NextRequest) {
           Prefer: "resolution=merge-duplicates",
         },
         body: JSON.stringify({
-          skill_id: row?.id,
-          plan_type: "individual",
-          family_size: null,
+          entity_type: "skill",
+          entity_id: row?.id,
           price: 0,
           currency: "NGN",
+          subscription_type: "monthly",
         }),
       });
     } catch {}

@@ -8,6 +8,15 @@ function required(name: string, v: string | null) {
   return v;
 }
 
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 export async function POST(req: NextRequest) {
   try {
     const ct = req.headers.get("content-type") || "";
@@ -21,28 +30,36 @@ export async function POST(req: NextRequest) {
     const full_name = required("full_name", body.full_name ?? null);
     let email = required("email", body.email ?? null);
 
-    // Robust Email Validation
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      console.warn(
-        "Invalid email provided for payment, attempting fallback to session user email",
-        { email }
-      );
-    }
 
     const kind = required("kind", body.kind ?? null) as
       | "program"
       | "donation"
       | "other"
       | "skill";
-    let amount = Number(required("amount", body.amount ?? null));
-    let currency = (body.currency as string) || "NGN";
+    if (!["program", "skill", "donation", "other"].includes(kind)) {
+      return NextResponse.json(
+        { ok: false, error: "invalid_payment_kind" },
+        { status: 400 }
+      );
+    }
+
+    let amount = Number(body.amount ?? 0);
+    let currency = String(body.currency || "NGN").toUpperCase();
     const program_id = body.program_id ? Number(body.program_id) : null;
+    const skill_id =
+      body.skill_id || body.meta?.skill_id
+        ? Number(body.skill_id || body.meta?.skill_id)
+        : null;
     const description = (body.description as string) || null;
 
     const url = required(
       "NEXT_PUBLIC_SUPABASE_URL",
       process.env.NEXT_PUBLIC_SUPABASE_URL ?? null
+    );
+    const anon = required(
+      "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? null
     );
     const service = required(
       "SUPABASE_SERVICE_ROLE_KEY",
@@ -50,158 +67,83 @@ export async function POST(req: NextRequest) {
     );
     const admin = createClient(url, service);
 
-    // Identify user via Bearer or cookie session
+    // Cryptographically verify user identity via Supabase Auth (never raw base64 JWT decode)
     let user_id: string | null = null;
-    const auth =
+    let sessionEmail: string | null = null;
+
+    const authHeader =
       req.headers.get("authorization") ||
       req.headers.get("Authorization") ||
       "";
-    if (auth.toLowerCase().startsWith("bearer ")) {
-      const jwt = auth.slice(7);
-      try {
-        const [, p] = jwt.split(".");
-        const payload = JSON.parse(Buffer.from(p, "base64").toString("utf8"));
-        user_id = payload.sub || payload.user_id || null;
-      } catch {}
+    if (authHeader.toLowerCase().startsWith("bearer ")) {
+      const jwt = authHeader.slice(7).trim();
+      if (jwt) {
+        const authClient = createClient(url, anon);
+        const { data: uData } = await authClient.auth.getUser(jwt);
+        user_id = uData.user?.id ?? null;
+        sessionEmail = uData.user?.email ?? null;
+      }
     }
+
     if (!user_id) {
       try {
         const cookieStore = await cookies();
-        const anon = required(
-          "NEXT_PUBLIC_SUPABASE_ANON_KEY",
-          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? null
-        );
         const s = createServerClient(url, anon, {
           cookies: {
             getAll: () => cookieStore.getAll(),
             setAll: () => undefined as any,
           },
         });
-        const u = await s.auth.getUser();
-        user_id = (u.data.user as any)?.id ?? null;
-
-        // Final fallback for email if invalid
-        if (!emailRegex.test(email) && u.data.user?.email) {
-          email = u.data.user.email;
-        }
+        const { data: uData } = await s.auth.getUser();
+        user_id = uData.user?.id ?? null;
+        sessionEmail = uData.user?.email ?? null;
       } catch {}
     }
 
-    // Final hard stop if email is still invalid
+    if (!emailRegex.test(email) && sessionEmail) {
+      email = sessionEmail;
+    }
+
     if (!emailRegex.test(email)) {
-      throw new Error("A valid email address is required for payment.");
+      return NextResponse.json(
+        { ok: false, error: "A valid email address is required for payment." },
+        { status: 400 }
+      );
     }
 
-    // If client passes an existing enrollment row, update it; else create one
-    const incomingId =
-      body.enrollment_id || body.success_enroll_id
-        ? Number(body.enrollment_id || body.success_enroll_id)
-        : null;
-    let id: number;
-    if (incomingId) {
-      const { error: updErr } = await admin
-        .from("enrollments")
-        .update({
-          user_id: user_id ?? undefined,
-          user_name: full_name,
-          user_email: email,
-          type: kind,
-          program_id,
-          amount,
-          currency,
-          description,
-          status: "pending",
-        })
-        .eq("id", incomingId);
-      if (updErr)
-        return NextResponse.json(
-          { ok: false, error: updErr.message },
-          { status: 500 }
-        );
-      id = incomingId;
-    } else {
-      // Generate tx_ref BEFORE creating enrollment to avoid race conditions
-      const tempId = Date.now(); // Temporary ID for tx_ref generation
-      const tx_ref_temp = `er-temp-${tempId}`;
+    // Resolve authoritative price BEFORE writing to enrollments for program/skill payments
+    const resolvedEntityId =
+      kind === "program" ? program_id : kind === "skill" ? skill_id : null;
 
-      const { data: inserted, error: insErr } = await admin
-        .from("enrollments")
-        .insert({
-          user_id,
-          user_name: full_name,
-          user_email: email,
-          type: kind,
-          program_id,
-          amount,
-          currency,
-          description,
-          status: "pending",
-          payment_status: "unpaid",
-          tx_ref: tx_ref_temp, // Include tx_ref in initial insert
-        })
-        .select("id")
-        .single();
-      if (insErr)
-        return NextResponse.json(
-          { ok: false, error: insErr.message },
-          { status: 500 }
-        );
-      id = inserted!.id as number;
-
-      // Update with proper tx_ref now that we have the real ID
-      const tx_ref_final = `er-${id}-${Date.now()}`;
-      await admin
-        .from("enrollments")
-        .update({ tx_ref: tx_ref_final })
-        .eq("id", id);
-    }
-
-    // Authoritative price source: pricing_plans
-    if (
-      (kind === "program" && program_id) ||
-      (kind === "skill" && (body.skill_id || body.meta?.skill_id))
-    ) {
-      const eid =
-        kind === "program"
-          ? program_id
-          : Number(body.skill_id || body.meta?.skill_id);
-
+    if ((kind === "program" || kind === "skill") && resolvedEntityId) {
       const { data: plan } = await admin
         .from("pricing_plans")
         .select("price, currency")
         .eq("entity_type", kind)
-        .eq("entity_id", eid)
+        .eq("entity_id", resolvedEntityId)
         .maybeSingle();
 
-      if (plan) {
-        amount = Number((plan as any).price || 0);
-        currency = (plan as any).currency || "NGN";
-        // Persist authoritative amount in enrollments
-        await admin
-          .from("enrollments")
-          .update({ amount, currency })
-          .eq("id", id);
+      if (plan && Number((plan as any).price) > 0) {
+        amount = Number((plan as any).price);
+        currency = String((plan as any).currency || "NGN").toUpperCase();
       } else {
-        // Fallback code (as existed)
-        const { data: seRow } = await admin
-          .from("enrollments")
-          .select("amount,currency")
-          .eq("id", id)
-          .maybeSingle();
-        const cachedAmount = (seRow as any)?.amount as
-          | number
-          | null
-          | undefined;
-        if (cachedAmount && Number(cachedAmount) > 0) {
-          amount = Number(cachedAmount);
-          currency =
-            ((seRow as any)?.currency as string | null) || currency || "NGN";
-        } else {
-          console.error("Payment missing unified pricing configuration", {
-            kind,
-            eid,
-            enrollment_id: id,
-          });
+        // Check legacy program_plans if applicable
+        let foundLegacy = false;
+        if (kind === "program") {
+          const { data: legacy } = await admin
+            .from("program_plans")
+            .select("price, currency")
+            .eq("program_id", resolvedEntityId)
+            .eq("plan_type", "individual")
+            .is("family_size", null)
+            .maybeSingle();
+          if (legacy && Number((legacy as any).price) > 0) {
+            amount = Number((legacy as any).price);
+            currency = String((legacy as any).currency || "NGN").toUpperCase();
+            foundLegacy = true;
+          }
+        }
+        if (!foundLegacy && (!Number.isFinite(amount) || amount <= 0)) {
           return NextResponse.json(
             { ok: false, error: "pricing_not_configured" },
             { status: 400 }
@@ -210,8 +152,135 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const tx_ref = `er-${id}-${Date.now()}`;
-    await admin.from("enrollments").update({ tx_ref }).eq("id", id);
+    // If client passes an existing enrollment row, verify ownership & unpaid state before updating
+    const incomingId =
+      body.enrollment_id || body.success_enroll_id
+        ? Number(body.enrollment_id || body.success_enroll_id)
+        : null;
+    const isRenewal = Boolean(body.is_renewal || body.meta?.type === "renewal");
+    const wantsJson = body.response_mode === "json";
+
+    let id: number;
+    if (incomingId) {
+      if (Number.isNaN(incomingId) || incomingId <= 0) {
+        return NextResponse.json(
+          { ok: false, error: "invalid_enrollment_id" },
+          { status: 400 }
+        );
+      }
+
+      const { data: existing, error: fetchErr } = await admin
+        .from("enrollments")
+        .select("id, user_id, status, payment_status, amount, currency")
+        .eq("id", incomingId)
+        .maybeSingle();
+
+      if (fetchErr || !existing) {
+        return NextResponse.json(
+          { ok: false, error: "enrollment_not_found" },
+          { status: 404 }
+        );
+      }
+
+      if (
+        !isRenewal &&
+        ((existing as any).status === "active" ||
+          (existing as any).status === "paid" ||
+          (existing as any).payment_status === "paid")
+      ) {
+        return NextResponse.json(
+          { ok: false, error: "enrollment_already_paid" },
+          { status: 409 }
+        );
+      }
+
+      // Prevent IDOR: if the enrollment belongs to a user, only that user can initiate payment for it
+      if ((existing as any).user_id && (existing as any).user_id !== user_id) {
+        return NextResponse.json(
+          { ok: false, error: "forbidden" },
+          { status: 403 }
+        );
+      }
+
+      // If pricing_plans had no row, fall back to the server-stored enrollment amount rather than trusting client input
+      if (
+        (kind === "program" || kind === "skill") &&
+        Number((existing as any).amount) > 0 &&
+        (!Number.isFinite(amount) || amount <= 0)
+      ) {
+        amount = Number((existing as any).amount);
+        currency = String((existing as any).currency || currency).toUpperCase();
+      }
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return NextResponse.json(
+          { ok: false, error: "invalid_amount" },
+          { status: 400 }
+        );
+      }
+
+      if (!isRenewal) {
+        const { error: updErr } = await admin
+          .from("enrollments")
+          .update({
+            user_name: full_name,
+            user_email: email,
+            amount,
+            currency,
+            description,
+          })
+          .eq("id", incomingId)
+          .neq("payment_status", "paid");
+
+        if (updErr) {
+          return NextResponse.json(
+            { ok: false, error: updErr.message },
+            { status: 500 }
+          );
+        }
+      }
+      id = incomingId;
+    } else {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return NextResponse.json(
+          { ok: false, error: "invalid_amount" },
+          { status: 400 }
+        );
+      }
+
+      const tx_ref_temp = `er-temp-${Date.now()}`;
+      const { data: inserted, error: insErr } = await admin
+        .from("enrollments")
+        .insert({
+          user_id,
+          user_name: full_name,
+          user_email: email,
+          type: kind,
+          program_id,
+          skill_id,
+          amount,
+          currency,
+          description,
+          status: "pending",
+          payment_status: "unpaid",
+          tx_ref: tx_ref_temp,
+        })
+        .select("id")
+        .single();
+
+      if (insErr) {
+        return NextResponse.json(
+          { ok: false, error: insErr.message },
+          { status: 500 }
+        );
+      }
+      id = inserted!.id as number;
+    }
+
+    const tx_ref = `${isRenewal ? "renew" : "er"}-${id}-${Date.now()}`;
+    if (!isRenewal) {
+      await admin.from("enrollments").update({ tx_ref }).eq("id", id);
+    }
 
     const FLW_SK = required(
       "FLUTTERWAVE_SECRET_KEY",
@@ -233,18 +302,20 @@ export async function POST(req: NextRequest) {
       currency,
       redirect_url,
       customer: { email, name: full_name },
-      meta: { 
-        success_enroll_id: id,  // CRITICAL: Webhook uses this to identify enrollment
-        enrollment_id: id, 
-        program_id, 
-        kind 
+      meta: {
+        success_enroll_id: id,
+        enrollment_id: id,
+        program_id,
+        skill_id,
+        kind,
       },
       customizations: {
         title: "Mubeen Academy",
         description: "Payment",
-        logo: "/logo.png",
+        logo: `${site}/logo.png`,
       },
     };
+
     const res = await fetch("https://api.flutterwave.com/v3/payments", {
       method: "POST",
       headers: {
@@ -255,28 +326,52 @@ export async function POST(req: NextRequest) {
     });
     const json = await res.json().catch(() => ({}));
     const link = json?.data?.link as string | undefined;
-    if (!res.ok || !link)
+
+    if (!res.ok || !link) {
       return NextResponse.json(
-        { ok: false, error: "failed_to_create_payment", details: json },
+        { ok: false, error: "failed_to_create_payment" },
         { status: 500 }
       );
+    }
 
-    // Return a small HTML page that immediately redirects; more reliable than HTTP redirect across all clients
+    // Validate that Flutterwave returned a safe HTTPS URL before redirecting
+    let safeLink: string;
+    try {
+      const parsed = new URL(link);
+      if (parsed.protocol !== "https:") {
+        throw new Error("Non-HTTPS payment URL");
+      }
+      safeLink = parsed.toString();
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "invalid_payment_redirect" },
+        { status: 502 }
+      );
+    }
+
+    if (wantsJson) {
+      return NextResponse.json({ ok: true, url: safeLink, tx_ref });
+    }
+
+    const escapedHref = escapeHtmlAttr(safeLink);
     const html = `<!doctype html>
-<html><head><meta http-equiv="refresh" content="0;url=${link}"><script>location.replace(${JSON.stringify(
-      link
+<html><head><meta http-equiv="refresh" content="0;url=${escapedHref}"><script>location.replace(${JSON.stringify(
+      safeLink
     )})</script></head>
 <body style="font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, sans-serif;">
-<p>Redirecting to payment… If you are not redirected automatically, <a href="${link}">click here</a>.</p>
+<p>Redirecting to payment… If you are not redirected automatically, <a href="${escapedHref}">click here</a>.</p>
 </body></html>`;
     return new Response(html, {
       status: 200,
-      headers: { "content-type": "text/html; charset=utf-8" },
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      },
     });
   } catch (e: any) {
     console.error("initiate payment error", e);
     return NextResponse.json(
-      { ok: false, error: e?.message || "server_error" },
+      { ok: false, error: "server_error" },
       { status: 500 }
     );
   }
