@@ -1,6 +1,7 @@
 import React from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { verifySummaryToken } from '@/lib/payment-utils';
+import PaymentCheckoutActions from '@/components/payment/PaymentCheckoutActions';
 
 export default async function PaymentSummary({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
@@ -20,10 +21,11 @@ export default async function PaymentSummary({ searchParams }: { searchParams: P
   let amount = amountToken;
   let currency = data.currency || 'NGN';
   const program_id = data.program_id ? Number(data.program_id) : undefined;
+  const skill_id = data.skill_id ? Number(data.skill_id) : undefined;
   const description = data.description || '';
-  const enrollment_id = data.enrollment_id || data.se || '';
+  const enrollment_id = data.enrollment_id || data.se ? String(data.enrollment_id || data.se) : '';
 
-  // For program payments, fetch authoritative price from pricing_plans (fallback to program_plans)
+  // For program/skill payments, fetch authoritative price from pricing_plans (fallback to program_plans)
   if (program_id) {
     const { data: unifiedPlan } = await supabase
       .from('pricing_plans')
@@ -47,6 +49,17 @@ export default async function PaymentSummary({ searchParams }: { searchParams: P
         amount = String(Number((plan as any).price || 0));
         currency = (plan as any).currency || currency;
       }
+    }
+  } else if (skill_id) {
+    const { data: unifiedPlan } = await supabase
+      .from('pricing_plans')
+      .select('price,currency')
+      .eq('entity_type', 'skill')
+      .eq('entity_id', skill_id)
+      .maybeSingle();
+    if (unifiedPlan) {
+      amount = String(Number((unifiedPlan as any).price || 0));
+      currency = (unifiedPlan as any).currency || currency;
     }
   }
 
@@ -112,26 +125,25 @@ export default async function PaymentSummary({ searchParams }: { searchParams: P
           </div>
         </div>
 
-        <div className="prose prose-sm">
-          <h2>Payment Instructions</h2>
-          <ul>
-            <li>You will be redirected to Flutterwave to complete your payment securely.</li>
-            <li>Please take screenshots of your payment steps and confirmation for your records.</li>
-            <li>After payment, you will be redirected back to our site.</li>
+        <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm text-[hsl(var(--muted-foreground))] space-y-1.5">
+          <h2 className="font-semibold text-[hsl(var(--foreground))]">How to Complete Your Payment</h2>
+          <ul className="list-disc pl-5 space-y-1">
+            <li><strong>Bank Transfer (Recommended):</strong> Generates a one-time account number right here on this page—safe to switch to your bank app even if Chrome reloads.</li>
+            <li><strong>Card / USSD:</strong> Redirects you securely to Flutterwave Checkout.</li>
           </ul>
         </div>
 
-        <form action="/api/payments/initiate" method="post">
-          <input type="hidden" name="full_name" value={full_name} />
-          <input type="hidden" name="email" value={email} />
-          <input type="hidden" name="kind" value={kind} />
-          {program_id ? <input type="hidden" name="program_id" value={String(program_id)} /> : null}
-          {description ? <input type="hidden" name="description" value={description} /> : null}
-          <input type="hidden" name="amount" value={amount} />
-          <input type="hidden" name="currency" value={currency} />
-          {enrollment_id ? <input type="hidden" name="enrollment_id" value={enrollment_id} /> : null}
-          <button className="btn-primary">Proceed to Payment</button>
-        </form>
+        <PaymentCheckoutActions
+          full_name={full_name}
+          email={email}
+          kind={kind}
+          program_id={program_id}
+          skill_id={skill_id}
+          description={description}
+          amount={amount}
+          currency={currency}
+          enrollment_id={enrollment_id}
+        />
       </div>
     </div>
   );
