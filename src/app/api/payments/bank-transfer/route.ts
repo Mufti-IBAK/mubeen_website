@@ -313,6 +313,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Generate a fresh Flutterwave virtual bank account via Bank Transfer Charge API
+    // Omit `duration` so Flutterwave uses its built-in default 1-hour dynamic expiry
     const tx_ref = `er-${enrollmentId}-${Date.now()}`;
     const flwPayload = {
       tx_ref,
@@ -321,7 +322,6 @@ export async function POST(req: NextRequest) {
       email,
       fullname: full_name || email,
       is_permanent: false,
-      duration: 3600,
       meta: {
         enrollment_id: enrollmentId,
         success_enroll_id: enrollmentId,
