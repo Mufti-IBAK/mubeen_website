@@ -2,14 +2,12 @@
 
 import Link from 'next/link';
 import Image from 'next/image';
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useGSAP } from '@gsap/react';
 import gsap from 'gsap';
-import { useSignUpModalStore } from '@/lib/store';
+import { FiMoon, FiSun } from 'react-icons/fi';
 import { supabase } from '@/lib/supabaseClient';
-// Notifications feature removed
 
-// --- SVG Icons ---
 const MenuIcon = (props: React.SVGProps<SVGSVGElement>) => (
   <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
     <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
@@ -25,69 +23,91 @@ export const Header = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isAuthed, setIsAuthed] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [userId, setUserId] = useState<string | null>(null);
+  const [isDark, setIsDark] = useState(false);
   const container = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
-  const { openModal } = useSignUpModalStore(); // retained if you later re-enable modal CTA
 
-    const navLinks = [
-      { name: 'Home', href: '/', desc: 'Back to homepage' },
-      { name: 'Programs', href: '/programs', desc: 'All learning programs' },
-      { name: 'Skill Up', href: '/skill-up', desc: 'Master new skills' },
-      { name: 'Resources', href: '/resources', desc: 'Downloadable resources' },
-      { name: 'Payments', href: '/payment', desc: 'Make a payment' },
-      { name: 'About', href: '/about', desc: 'Learn about us' },
-      { name: 'Quick Guide', href: '/quick-guide', desc: 'Help & Tips' }
-    ];
+  const navLinks = [
+    { name: 'Home', href: '/', desc: 'Back to homepage' },
+    { name: 'Programs', href: '/programs', desc: 'All learning programs' },
+    { name: 'Skill Up', href: '/skill-up', desc: 'Master new skills' },
+    { name: 'Resources', href: '/resources', desc: 'Downloadable resources' },
+    { name: 'Payments', href: '/payment', desc: 'Make a payment' },
+    { name: 'About', href: '/about', desc: 'Learn about us' },
+    { name: 'Quick Guide', href: '/quick-guide', desc: 'Help & Tips' },
+  ];
+
+  const applyTheme = useCallback((dark: boolean) => {
+    setIsDark(dark);
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', dark);
+    }
+    try {
+      window.localStorage.setItem('mubeen-theme', dark ? 'dark' : 'light');
+    } catch {}
+  }, []);
+
+  const syncUserProfile = useCallback(async (uid: string | null) => {
+    setUserId(uid);
+    if (!uid) {
+      setIsAdmin(false);
+      return;
+    }
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role, dark_mode')
+      .eq('id', uid)
+      .maybeSingle();
+    const role = (profile as { role?: string; dark_mode?: boolean } | null)?.role;
+    setIsAdmin(role === 'admin' || role === 'super_admin');
+    if (typeof (profile as any)?.dark_mode === 'boolean') {
+      applyTheme((profile as any).dark_mode === true);
+    }
+  }, [applyTheme]);
 
   useGSAP(() => {
     gsap.to('.mobile-menu', {
       clipPath: isMenuOpen ? 'circle(150% at top right)' : 'circle(0% at top right)',
-      duration: 0.7,
+      duration: 0.55,
       ease: 'power3.inOut',
     });
     gsap.fromTo(
       '.mobile-nav-link',
-      { y: 30, opacity: 0 },
-      { y: 0, opacity: 1, duration: 0.5, stagger: 0.1, delay: 0.2, paused: !isMenuOpen }
+      { y: 20, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.35, stagger: 0.05, delay: 0.12, paused: !isMenuOpen }
     );
   }, { scope: container, dependencies: [isMenuOpen] });
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      setIsDark(document.documentElement.classList.contains('dark'));
+    }
+
     const init = async () => {
       const { data } = await supabase.auth.getSession();
       const session = (data as { session: unknown } | undefined)?.session as { user?: { id: string } } | null;
       setIsAuthed(!!session);
-      if (session?.user?.id) {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('role, dark_mode')
-          .eq('id', session.user.id)
-          .single();
-        const role = (profile as { role?: string; dark_mode?: boolean } | null)?.role;
-        setIsAdmin(role === 'admin' || role === 'super_admin');
-        const dm = (profile as { dark_mode?: boolean } | null)?.dark_mode === true;
-        if (typeof document !== 'undefined') {
-          document.documentElement.classList.toggle('dark', dm);
-        }
-      } else {
-        setIsAdmin(false);
-      }
+      await syncUserProfile(session?.user?.id ?? null);
     };
     init();
-    const { data: sub } = supabase.auth.onAuthStateChange((_event: unknown, session: unknown) => {
-      setIsAuthed(!!session);
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event: unknown, session: any) => {
+      const uid = session?.user?.id ?? null;
+      setIsAuthed(!!uid);
+      void syncUserProfile(uid);
     });
     return () => { sub.subscription?.unsubscribe?.(); };
-  }, []);
+  }, [syncUserProfile]);
 
-  // Focus trap for mobile menu and restore focus on close
+  // Focus trap + body scroll lock for mobile menu
   useEffect(() => {
     const focusableSelector = 'a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
     if (isMenuOpen) {
       previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
-      // Focus first focusable in the menu
+      document.body.style.overflow = 'hidden';
       setTimeout(() => {
         const first = menuRef.current?.querySelector<HTMLElement>(focusableSelector);
         first?.focus();
@@ -112,12 +132,23 @@ export const Header = () => {
         }
       };
       document.addEventListener('keydown', onKeyDown);
-      return () => document.removeEventListener('keydown', onKeyDown);
+      return () => {
+        document.body.style.overflow = '';
+        document.removeEventListener('keydown', onKeyDown);
+      };
     } else {
-      // Restore focus to menu toggle button when closing
+      document.body.style.overflow = '';
       (previouslyFocusedRef.current ?? menuButtonRef.current)?.focus?.();
     }
   }, [isMenuOpen]);
+
+  const toggleDark = async () => {
+    const next = !isDark;
+    applyTheme(next);
+    if (userId) {
+      await supabase.from('profiles').update({ dark_mode: next }).eq('id', userId);
+    }
+  };
 
   const toggleMenu = () => setIsMenuOpen((v) => !v);
   const handleLogout = async () => {
@@ -127,42 +158,71 @@ export const Header = () => {
 
   return (
     <div ref={container}>
-      <header className="site-header fixed top-0 z-50 w-full border-b border-[hsl(var(--border))] bg-[hsl(var(--card))]/70 backdrop-blur-md">
-        <div className="container-page flex items-center justify-between py-3">
-          <Link href="/" className="flex items-center gap-3 group">
-            <Image src="/logo.png" alt="Mubeen Academy Logo" width={170} height={40} priority={true} className="h-12 w-auto" />
-            <span className="text-2xl font-bold font-heading sm:block text-[#0b1b3f] dark:text-white">Mubeen Academy</span>
+      <header className="site-header sticky top-0 z-50 w-full border-b border-[hsl(var(--border))] bg-[hsl(var(--card))]/85 backdrop-blur-md">
+        <div className="container-page flex items-center justify-between gap-4 py-3">
+          <Link href="/" className="flex items-center gap-2.5 shrink-0 no-underline hover:no-underline">
+            <Image src="/logo.png" alt="Mubeen Academy Logo" width={140} height={40} priority={true} className="h-9 sm:h-10 w-auto" />
+            <span className="text-lg sm:text-xl font-bold font-heading text-[hsl(var(--foreground))] whitespace-nowrap">
+              Mubeen Academy
+            </span>
           </Link>
-          <div className="hidden md:flex items-center gap-6">
-            <nav className="flex items-center gap-6">
+
+          <div className="hidden lg:flex items-center gap-5">
+            <nav className="flex items-center gap-5" aria-label="Main navigation">
               {navLinks.map((link) => (
-                <Link key={link.name} href={link.href} title={link.desc} className="group text-sm text-[hsl(var(--foreground))] font-semibold">
-                  <span className="bg-left-bottom bg-gradient-to-r from-[hsl(var(--primary))] to-[hsl(var(--primary))] bg-[length:0%_2px] bg-no-repeat group-hover:bg-[length:100%_2px] transition-all duration-300 ease-out">
+                <Link
+                  key={link.name}
+                  href={link.href}
+                  title={link.desc}
+                  className="group text-sm text-[hsl(var(--foreground))] font-semibold no-underline hover:no-underline whitespace-nowrap"
+                >
+                  <span className="bg-left-bottom bg-gradient-to-r from-[hsl(var(--primary))] to-[hsl(var(--primary))] bg-[length:0%_2px] bg-no-repeat group-hover:bg-[length:100%_2px] transition-all duration-300 ease-out pb-0.5">
                     {link.name}
                   </span>
                 </Link>
               ))}
             </nav>
-            {!isAuthed ? (
-              <div className="flex items-center gap-3">
-                <Link href="/login" className="btn-outline">Log in</Link>
-                <Link href="/login?mode=signup" className="btn-primary">Create Account</Link>
-              </div>
-            ) : (
-              <div className="flex items-center gap-3">
-                {/* Notifications removed */}
-                {isAdmin ? (
-                  <Link href="/admin" className="btn-outline">Admin</Link>
-                ) : (
-                  <Link href="/dashboard" className="btn-outline">My Dashboard</Link>
-                )}
-                <button onClick={handleLogout} className="btn-ghost">Sign out</button>
-              </div>
-            )}
+
+            <div className="flex items-center gap-2 pl-2 border-l border-[hsl(var(--border))]">
+              <button
+                type="button"
+                onClick={toggleDark}
+                aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+                title={isDark ? 'Light mode' : 'Dark mode'}
+                className="btn-ghost p-2 rounded-full"
+              >
+                {isDark ? <FiSun className="h-4 w-4" /> : <FiMoon className="h-4 w-4" />}
+              </button>
+
+              {!isAuthed ? (
+                <>
+                  <Link href="/login" className="btn-outline no-underline hover:no-underline whitespace-nowrap">Log in</Link>
+                  <Link href="/login?mode=signup" className="btn-primary no-underline hover:no-underline whitespace-nowrap">Create Account</Link>
+                </>
+              ) : (
+                <>
+                  {isAdmin && (
+                    <Link href="/admin" className="btn-primary no-underline hover:no-underline whitespace-nowrap">Admin</Link>
+                  )}
+                  <Link href="/dashboard" className="btn-outline no-underline hover:no-underline whitespace-nowrap">Dashboard</Link>
+                  <button type="button" onClick={handleLogout} className="btn-ghost whitespace-nowrap">Sign out</button>
+                </>
+              )}
+            </div>
           </div>
-          <div className="md:hidden">
+
+          <div className="flex lg:hidden items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleDark}
+              aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-2 text-[hsl(var(--foreground))] hover:text-[hsl(var(--primary))] transition-colors"
+            >
+              {isDark ? <FiSun className="h-5 w-5" /> : <FiMoon className="h-5 w-5" />}
+            </button>
             <button
               ref={menuButtonRef}
+              type="button"
               onClick={toggleMenu}
               aria-label={isMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
               aria-expanded={isMenuOpen}
@@ -181,35 +241,34 @@ export const Header = () => {
         aria-modal="true"
         aria-hidden={!isMenuOpen}
         ref={menuRef}
-        className={`${isMenuOpen ? 'pointer-events-auto' : 'pointer-events-none'} mobile-menu fixed inset-0 z-40 bg-[hsl(var(--background))]/90 backdrop-blur-lg [clip-path:circle(0%_at_top_right)]`}
+        className={`${isMenuOpen ? 'pointer-events-auto' : 'pointer-events-none'} mobile-menu fixed inset-0 z-40 overflow-y-auto bg-[hsl(var(--background))]/95 backdrop-blur-lg [clip-path:circle(0%_at_top_right)]`}
       >
-        <div className="relative z-10 container-page h-full flex flex-col items-center justify-center">
-          <nav className="flex flex-col items-center space-y-8">
+        <div className="relative z-10 container-page min-h-full flex flex-col items-center justify-center py-24">
+          <nav className="flex flex-col items-center space-y-5" aria-label="Mobile navigation">
             {navLinks.map((link) => (
               <Link
                 key={link.name}
                 href={link.href}
                 onClick={() => setIsMenuOpen(false)}
-                className="mobile-nav-link text-3xl md:text-4xl font-extrabold"
+                className="mobile-nav-link text-2xl sm:text-3xl font-extrabold text-[hsl(var(--foreground))] no-underline hover:text-[hsl(var(--primary))]"
               >
                 {link.name}
               </Link>
             ))}
           </nav>
           {!isAuthed ? (
-            <div className="mt-12 flex flex-col items-center gap-4">
-              <Link href="/login" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-outline px-8 py-3 text-xl">Log in</Link>
-              <Link href="/login?mode=signup" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-primary px-8 py-4 text-xl">Create Account</Link>
+            <div className="mt-10 flex flex-col sm:flex-row items-center gap-3 w-full max-w-xs">
+              <Link href="/login" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-outline w-full py-3 text-base no-underline">Log in</Link>
+              <Link href="/login?mode=signup" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-primary w-full py-3 text-base no-underline">Create Account</Link>
             </div>
           ) : (
-            <div className="mt-12 flex flex-col items-center gap-4">
-              <div className="mobile-nav-link">{/* Notifications removed */}</div>
-              {isAdmin ? (
-                <Link href="/admin" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-outline px-8 py-3 text-xl">Admin</Link>
-              ) : (
-                <Link href="/dashboard" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-outline px-8 py-3 text-xl">My Dashboard</Link>
+            <div className="mt-10 flex flex-col items-center gap-3 w-full max-w-xs">
+              {isAdmin && (
+                <Link href="/admin" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-primary w-full py-3 text-base no-underline">Admin Panel</Link>
               )}
-              <button onClick={() => { setIsMenuOpen(false); handleLogout(); }} className="mobile-nav-link btn-primary px-8 py-4 text-xl">Sign out</button>
+              <Link href="/dashboard" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-outline w-full py-3 text-base no-underline">My Dashboard</Link>
+              <Link href="/dashboard/settings" onClick={() => setIsMenuOpen(false)} className="mobile-nav-link btn-outline w-full py-3 text-base no-underline">Account Settings</Link>
+              <button type="button" onClick={() => { setIsMenuOpen(false); handleLogout(); }} className="mobile-nav-link btn-ghost w-full py-3 text-base">Sign out</button>
             </div>
           )}
         </div>

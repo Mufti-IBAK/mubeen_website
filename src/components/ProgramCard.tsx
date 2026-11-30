@@ -1,10 +1,9 @@
 "use client";
 
-import React, { useRef } from "react";
+import React from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { useGSAP } from "@gsap/react";
-import gsap from "gsap";
+import { FiArrowRight, FiClock } from "react-icons/fi";
 
 export interface Program {
   id: number;
@@ -30,31 +29,7 @@ export const ProgramCard: React.FC<ProgramCardProps> = ({
   program,
   basePath = "/programs",
 }) => {
-  const card = useRef<HTMLDivElement>(null);
-  const flipAnimation = useRef<gsap.core.Timeline | null>(null);
-
-  useGSAP(
-    () => {
-      if (!card.current) return;
-      const cardInner = card.current.querySelector(".card-inner");
-      if (!cardInner) return;
-
-      flipAnimation.current = gsap
-        .timeline({ paused: true })
-        .to(cardInner, { rotationY: 180, duration: 0.7, ease: "power3.inOut" });
-    },
-    { scope: card }
-  );
-
-  const handleCardClick = () => {
-    if (flipAnimation.current?.reversed()) {
-      flipAnimation.current.play();
-    } else {
-      flipAnimation.current?.reverse();
-    }
-  };
-
-  const tags = program.tags ?? [];
+  const tags = (program.tags ?? []).slice(0, 3);
 
   const now = new Date();
   const deadlineAt = program.enrollment_deadline
@@ -68,92 +43,93 @@ export const ProgramCard: React.FC<ProgramCardProps> = ({
   const slotsLeft =
     maxSlots !== null ? Math.max(0, maxSlots - paidCount) : null;
 
+  const detailHref = `${basePath}/${program.slug}`;
+
   return (
-    <div
-      ref={card}
-      className="w-full h-[26rem] sm:h-96 [transform-style:preserve-3d] cursor-pointer group"
-      onClick={handleCardClick}
-    >
-      <div className="card-inner relative w-full h-full [transform-style:preserve-3d] transition-all duration-500">
-        <div className="absolute w-full h-full bg-white rounded-xl shadow-md border border-[hsl(var(--border))] overflow-hidden [backface-visibility:hidden]">
-          <div className="relative w-full h-[55%]">
-            {/* FIX 2: This 'object-cover' class ensures the image scales correctly */}
-            <Image
-              src={program.image_url || "/placeholder-image.jpg"} // Provide a fallback if necessary or handle in component
-              alt={`Image for ${program.title}`}
-              fill
-              className="object-cover transition-transform duration-500 group-hover:scale-105"
-            />
-            {/* Badges Container */}
-            <div className="absolute top-2 left-2 flex flex-col gap-1.5 z-10">
-              {program.is_flagship && (
-                <span className="px-2.5 py-1 text-[10px] font-bold tracking-wider uppercase bg-brand-primary text-white rounded-lg shadow-sm">
-                  Flagship
-                </span>
-              )}
-              {isDeadlinePassed ? (
-                <span className="px-2.5 py-1 text-[10px] font-bold tracking-wider uppercase bg-destructive text-destructive-foreground rounded-lg shadow-sm">
-                  Closed
-                </span>
-              ) : isFull ? (
-                <span className="px-2.5 py-1 text-[10px] font-bold tracking-wider uppercase bg-destructive text-destructive-foreground rounded-lg shadow-sm">
-                  Full
-                </span>
-              ) : slotsLeft !== null && slotsLeft <= 5 ? (
-                <span className="px-2.5 py-1 text-[10px] font-bold tracking-wider uppercase bg-orange-500 text-white rounded-lg shadow-sm animate-pulse">
-                  {slotsLeft} {slotsLeft === 1 ? "Slot" : "Slots"} Left
-                </span>
-              ) : null}
-            </div>
-          </div>
-          <div className="p-4">
-            <h3 className="text-xl font-bold text-brand-dark font-heading line-clamp-2">
-              {program.title}
-            </h3>
-            <p className="mt-1 text-sm text-brand-dark/60">
+    <article className="group flex flex-col h-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--card-foreground))] shadow-sm overflow-hidden transition-all duration-300 hover:shadow-md hover:-translate-y-0.5">
+      <Link href={detailHref} className="relative block w-full aspect-[16/10] overflow-hidden bg-[hsl(var(--muted))]">
+        <Image
+          src={program.image_url || "/mosaic.jpg"}
+          alt={`Cover image for ${program.title}`}
+          fill
+          sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+          className="object-cover transition-transform duration-500 group-hover:scale-105"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent" />
+
+        {/* Status Badges */}
+        <div className="absolute top-3 left-3 flex flex-wrap gap-1.5 z-10">
+          {program.is_flagship && (
+            <span className="px-2.5 py-1 text-[11px] font-bold tracking-wider uppercase bg-[hsl(var(--primary))] text-white rounded-md shadow-sm">
+              Flagship
+            </span>
+          )}
+          {isDeadlinePassed ? (
+            <span className="px-2.5 py-1 text-[11px] font-bold tracking-wider uppercase bg-destructive text-destructive-foreground rounded-md shadow-sm">
+              Closed
+            </span>
+          ) : isFull ? (
+            <span className="px-2.5 py-1 text-[11px] font-bold tracking-wider uppercase bg-destructive text-destructive-foreground rounded-md shadow-sm">
+              Full
+            </span>
+          ) : slotsLeft !== null && slotsLeft <= 5 ? (
+            <span className="px-2.5 py-1 text-[11px] font-bold tracking-wider uppercase bg-amber-500 text-white rounded-md shadow-sm">
+              {slotsLeft} {slotsLeft === 1 ? "Slot" : "Slots"} Left
+            </span>
+          ) : null}
+        </div>
+      </Link>
+
+      <div className="flex flex-col flex-1 p-5">
+        <div className="flex items-center justify-between gap-2 text-xs text-[hsl(var(--muted-foreground))] mb-2">
+          {program.duration && (
+            <span className="inline-flex items-center gap-1 font-medium">
+              <FiClock className="h-3.5 w-3.5" />
               {program.duration}
-            </p>
-            {program.price_start && (
-              <p className="mt-2 text-md font-bold text-brand-primary">
-                {program.price_start}
-              </p>
-            )}
-          </div>
+            </span>
+          )}
+          {program.price_start && (
+            <span className="font-bold text-sm text-[hsl(var(--primary))]">
+              {program.price_start}
+            </span>
+          )}
         </div>
 
-        <div className="absolute w-full h-full bg-brand-dark rounded-lg shadow-lg p-6 flex flex-col text-center justify-center [backface-visibility:hidden] [transform:rotateY(180deg)] overflow-y-auto">
-          <h3 className="text-xl font-bold text-white font-heading">
+        <Link href={detailHref} className="no-underline hover:no-underline">
+          <h3 className="text-lg font-bold font-heading text-[hsl(var(--foreground))] group-hover:text-[hsl(var(--primary))] transition-colors line-clamp-2">
             {program.title}
           </h3>
-          {program.price_start && (
-            <p className="text-brand-primary font-bold bg-white/10 rounded-full px-3 py-1 inline-block mt-2 mb-1 text-sm">
-              {program.price_start}
-            </p>
-          )}
-          <p className="flex-grow mt-3 text-sm text-brand-light/80 overflow-y-auto max-h-[120px] scrollbar-thin scrollbar-thumb-brand-light/20 scrollbar-track-transparent">
+        </Link>
+
+        {program.description && (
+          <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))] line-clamp-2 flex-1">
             {program.description}
           </p>
-          <div className="flex flex-wrap justify-center gap-2 my-4">
+        )}
+
+        {tags.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
             {tags.map((tag) => (
               <span
                 key={tag}
-                className="px-2 py-1 text-[10px] font-medium rounded-full bg-brand-light/20 text-brand-light"
+                className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-[hsl(var(--secondary))] text-[hsl(var(--secondary-foreground))]"
               >
                 {tag}
               </span>
             ))}
           </div>
+        )}
+
+        <div className="mt-4 pt-3 border-t border-[hsl(var(--border))]">
           <Link
-            href={`${basePath}/${program.slug}`}
-            passHref
-            onClick={(e) => e.stopPropagation()}
+            href={detailHref}
+            className="btn-primary w-full justify-between no-underline hover:no-underline"
           >
-            <button className="w-full rounded-md bg-brand-primary py-2 text-sm font-semibold text-white transition-transform duration-300 ease-in-out hover:scale-105">
-              View Details
-            </button>
+            <span>{isDeadlinePassed || isFull ? "View Details" : "Learn More & Enroll"}</span>
+            <FiArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
           </Link>
         </div>
       </div>
-    </div>
+    </article>
   );
 };

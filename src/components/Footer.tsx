@@ -15,7 +15,7 @@ const SocialIcon = ({
     target="_blank"
     rel="noopener noreferrer"
     aria-label={label}
-    className="text-brand-light/70 hover:text-brand-primary transition-colors"
+    className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))] transition-colors"
   >
     <span className="sr-only">{label}</span>
     {children}

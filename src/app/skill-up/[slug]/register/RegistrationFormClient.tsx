@@ -82,9 +82,9 @@ export default function RegistrationFormClient({ skill }: { skill: Skill }) {
 
   if (!authed || loading)
     return (
-      <div className="min-h-screen bg-gray-50 py-12 px-4 pt-28">
+      <div className="min-h-screen bg-[hsl(var(--background))] py-12 px-4">
         <div className="max-w-2xl mx-auto">
-          <div className="bg-white rounded-lg shadow-lg p-8 text-center text-[hsl(var(--muted-foreground))]">
+          <div className="card p-8 text-center text-[hsl(var(--muted-foreground))]">
             Loading…
           </div>
         </div>
@@ -93,9 +93,9 @@ export default function RegistrationFormClient({ skill }: { skill: Skill }) {
 
   if (savedId) {
     return (
-      <div className="min-h-screen bg-gray-50 py-12 px-4 pt-28">
+      <div className="min-h-screen bg-[hsl(var(--background))] py-12 px-4">
         <div className="max-w-2xl mx-auto">
-          <div className="bg-white rounded-lg shadow-lg p-8 text-center space-y-4">
+          <div className="card p-8 text-center space-y-4">
             <h2 className="text-2xl font-bold">Form saved</h2>
             <p className="text-[hsl(var(--muted-foreground))]">
               Your registration data has been saved. Proceed to payment to
@@ -122,9 +122,9 @@ export default function RegistrationFormClient({ skill }: { skill: Skill }) {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 py-12 px-4 pt-28">
+    <div className="min-h-screen bg-[hsl(var(--background))] py-12 px-4">
       <div className="max-w-2xl mx-auto">
-        <div className="bg-white rounded-lg shadow-lg p-8 space-y-3">
+        <div className="card p-6 sm:p-8 space-y-4">
           <h2 className="text-2xl font-bold">Register for {skill.title}</h2>
           {skill.description && (
             <p className="text-[hsl(var(--muted-foreground))]">

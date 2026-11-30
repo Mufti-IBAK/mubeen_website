@@ -20,6 +20,8 @@
   --secondary-foreground: 220 45% 15%;
   --accent: 12 100% 60%; /* coral accent */
   --accent-foreground: 0 0% 100%;
+  --destructive: 0 84% 55%;
+  --destructive-foreground: 0 0% 100%;
 }
 
 .dark {
@@ -27,17 +29,19 @@
   --foreground: 210 40% 98%;
   --muted: 222 35% 12%;
   --muted-foreground: 214 32% 80%;
-  --card: 222 47% 8%;
+  --card: 222 47% 10%;
   --card-foreground: 210 40% 98%;
-  --border: 215 28% 17%;
-  --input: 215 28% 17%;
+  --border: 215 28% 19%;
+  --input: 215 28% 19%;
   --ring: 217 91% 60%;
   --primary: 217 91% 60%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 222 30% 15%;
+  --secondary: 222 30% 16%;
   --secondary-foreground: 210 40% 98%;
   --accent: 0 84% 60%;
   --accent-foreground: 0 0% 100%;
+  --destructive: 0 72% 51%;
+  --destructive-foreground: 0 0% 100%;
 }
 
 /* Base typography and elements */
@@ -49,7 +53,6 @@
   h3 { @apply scroll-m-20 text-2xl font-semibold tracking-tight; }
   h4 { @apply scroll-m-20 text-xl font-semibold tracking-tight; }
   p { @apply leading-7 text-[hsl(var(--muted-foreground))]; }
-  a { @apply text-[hsl(var(--primary))] hover:underline; }
   ::selection { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
 }
 

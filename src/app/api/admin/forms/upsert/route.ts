@@ -71,34 +71,26 @@ export async function POST(req: NextRequest) {
     if (scope === 'course') basePath = '/rest/v1/course_forms';
     if (scope === 'skill') basePath = '/rest/v1/skill_forms';
 
-    // Ensure schema title matches program/course/skill title
+    // Only default schema title if admin left it blank (preserve custom form titles)
     let finalSchema = { ...inputSchema };
-    if (scope === 'program') {
-      const progRes = await fetch(`${supabaseUrl}/rest/v1/programs?id=eq.${id}&select=title`, {
-        headers: { apikey: service as string, Authorization: `Bearer ${service}` }, cache: 'no-store'
-      });
-      if (progRes.ok) {
-        const arr = await progRes.json();
-        const progTitle = arr?.[0]?.title as string | undefined;
-        if (progTitle) {
-          const desired = `Register for ${progTitle}`;
-          if (!finalSchema?.title || finalSchema.title !== desired) {
-            finalSchema = { ...finalSchema, title: desired };
-          }
+    if (!finalSchema?.title || !String(finalSchema.title).trim()) {
+      if (scope === 'program') {
+        const progRes = await fetch(`${supabaseUrl}/rest/v1/programs?id=eq.${id}&select=title`, {
+          headers: { apikey: service as string, Authorization: `Bearer ${service}` }, cache: 'no-store'
+        });
+        if (progRes.ok) {
+          const arr = await progRes.json();
+          const progTitle = arr?.[0]?.title as string | undefined;
+          if (progTitle) finalSchema = { ...finalSchema, title: `Register for ${progTitle}` };
         }
-      }
-    } else if (scope === 'skill') {
-      const skillRes = await fetch(`${supabaseUrl}/rest/v1/skills?id=eq.${id}&select=title`, {
-        headers: { apikey: service as string, Authorization: `Bearer ${service}` }, cache: 'no-store'
-      });
-      if (skillRes.ok) {
-        const arr = await skillRes.json();
-        const skillTitle = arr?.[0]?.title as string | undefined;
-        if (skillTitle) {
-          const desired = `Register for ${skillTitle}`;
-          if (!finalSchema?.title || finalSchema.title !== desired) {
-            finalSchema = { ...finalSchema, title: desired };
-          }
+      } else if (scope === 'skill') {
+        const skillRes = await fetch(`${supabaseUrl}/rest/v1/skills?id=eq.${id}&select=title`, {
+          headers: { apikey: service as string, Authorization: `Bearer ${service}` }, cache: 'no-store'
+        });
+        if (skillRes.ok) {
+          const arr = await skillRes.json();
+          const skillTitle = arr?.[0]?.title as string | undefined;
+          if (skillTitle) finalSchema = { ...finalSchema, title: `Register for ${skillTitle}` };
         }
       }
     }

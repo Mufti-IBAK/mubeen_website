@@ -85,9 +85,9 @@ export default function RegistrationFormClient({
 
   if (!authed || loading)
     return (
-      <div className="min-h-screen bg-gray-50 py-12 px-4 pt-28">
+      <div className="min-h-screen bg-[hsl(var(--background))] py-12 px-4">
         <div className="max-w-2xl mx-auto">
-          <div className="bg-white rounded-lg shadow-lg p-8 text-center text-[hsl(var(--muted-foreground))]">
+          <div className="card p-8 text-center text-[hsl(var(--muted-foreground))]">
             Loading…
           </div>
         </div>
@@ -96,15 +96,15 @@ export default function RegistrationFormClient({
 
   if (savedId) {
     return (
-      <div className="min-h-screen bg-gray-50 py-12 px-4 pt-28">
+      <div className="min-h-screen bg-[hsl(var(--background))] py-12 px-4">
         <div className="max-w-2xl mx-auto">
-          <div className="bg-white rounded-lg shadow-lg p-8 text-center space-y-4">
+          <div className="card p-8 text-center space-y-4">
             <h2 className="text-2xl font-bold">Form saved</h2>
             <p className="text-[hsl(var(--muted-foreground))]">
               Your registration data has been saved. Proceed to payment to
               complete your enrollment, or pay later from your dashboard.
             </p>
-            <div className="flex gap-3 justify-center">
+            <div className="flex flex-wrap gap-3 justify-center">
               <a href={`/programs/${program.slug}`} className="btn-outline">
                 Back
               </a>
@@ -125,9 +125,9 @@ export default function RegistrationFormClient({
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 py-12 px-4 pt-28">
+    <div className="min-h-screen bg-[hsl(var(--background))] py-12 px-4">
       <div className="max-w-2xl mx-auto">
-        <div className="bg-white rounded-lg shadow-lg p-8 space-y-3">
+        <div className="card p-6 sm:p-8 space-y-4">
           <h2 className="text-2xl font-bold">Register for {program.title}</h2>
           {program.description && (
             <p className="text-[hsl(var(--muted-foreground))]">
@@ -136,8 +136,8 @@ export default function RegistrationFormClient({
           )}
 
           {plans.length > 0 && (
-            <div className="bg-blue-50/50 p-4 rounded-lg border border-blue-100 my-4 space-y-2">
-              <h3 className="text-sm font-semibold text-blue-900">
+            <div className="bg-[hsl(var(--muted))] p-4 rounded-lg border border-[hsl(var(--border))] my-4 space-y-2">
+              <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
                 Choose Pricing Plan:
               </h3>
               <div className="flex flex-wrap gap-3">
@@ -146,8 +146,8 @@ export default function RegistrationFormClient({
                     key={idx}
                     className={`flex-1 min-w-[140px] cursor-pointer rounded-md border p-3 transition-all ${
                       selectedPlan?.subscription_type === p.subscription_type
-                        ? "border-brand-primary bg-white shadow-sm ring-1 ring-brand-primary"
-                        : "border-gray-200 bg-gray-50"
+                        ? "border-[hsl(var(--primary))] bg-[hsl(var(--card))] shadow-sm ring-1 ring-[hsl(var(--primary))]"
+                        : "border-[hsl(var(--border))] bg-[hsl(var(--card))]/50"
                     }`}
                   >
                     <input

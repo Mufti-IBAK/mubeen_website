@@ -35,9 +35,9 @@ export const HeroIslamic: React.FC = () => {
         </svg>
       </div>
 
-      <div className="container-page py-28 md:py-36 text-center">
-        <h1 className="hi-title text-5xl md:text-6xl lg:text-7xl font-black leading-tight">
-          <span className="bg-gradient-to-r from-sky-700 via-blue-700 to-indigo-700 bg-clip-text text-transparent">
+      <div className="container-page py-20 md:py-28 text-center">
+        <h1 className="hi-title text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-black leading-tight">
+          <span className="bg-gradient-to-r from-sky-700 via-blue-700 to-indigo-700 dark:from-sky-300 dark:via-blue-300 dark:to-indigo-300 bg-clip-text text-transparent">
             Knowledge with Ihsān
           </span>
         </h1>
@@ -45,8 +45,8 @@ export const HeroIslamic: React.FC = () => {
           Authentic Islamic learning with a modern, elegant experience.
         </p>
         <div className="hi-cta mt-10 flex flex-col sm:flex-row items-center justify-center gap-4">
-          <Link href="/programs" className="btn-primary px-8 py-3">Explore Programs</Link>
-          <Link href="/login?mode=signup" className="btn-outline px-8 py-3">Join the Academy</Link>
+          <Link href="/programs" className="btn-primary px-8 py-3 w-full sm:w-auto no-underline hover:no-underline">Explore Programs</Link>
+          <Link href="/login?mode=signup" className="btn-outline px-8 py-3 w-full sm:w-auto no-underline hover:no-underline">Join the Academy</Link>
         </div>
       </div>
     </section>

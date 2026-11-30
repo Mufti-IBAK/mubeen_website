@@ -5,7 +5,7 @@ import { supabase } from "@/lib/supabaseClient";
 import Link from "next/link";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
-import { FiUser, FiClipboard, FiSend, FiMoon } from "react-icons/fi";
+import { FiUser, FiClipboard, FiSend, FiMoon, FiSettings, FiX } from "react-icons/fi";
 import { useRouter } from "next/navigation";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ensureAbsoluteUrl } from "@/lib/utils";
@@ -69,26 +69,28 @@ export default function DashboardPage() {
   >([]);
   const cardsRef = useRef<HTMLDivElement>(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [dismissedWhatsappBanner, setDismissedWhatsappBanner] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
   useGSAP(
     () => {
-      if (!cardsRef.current) return;
+      if (loading || !cardsRef.current) return;
       const scope = cardsRef.current;
       const tl = gsap.timeline();
       tl.from(scope.querySelectorAll(".dash-card"), {
-        y: 30,
+        y: 20,
         opacity: 0,
-        stagger: 0.1,
-        duration: 0.6,
+        stagger: 0.08,
+        duration: 0.45,
         ease: "power3.out",
+        clearProps: "all",
       }).from(
         scope.querySelectorAll(".unpaid-card"),
-        { y: 20, opacity: 0, stagger: 0.05, duration: 0.5, ease: "power2.out" },
+        { y: 12, opacity: 0, stagger: 0.04, duration: 0.35, ease: "power2.out", clearProps: "all" },
         "<"
       );
     },
-    { scope: cardsRef }
+    { scope: cardsRef, dependencies: [loading] }
   );
 
   const load = React.useCallback(async () => {
@@ -103,19 +105,18 @@ export default function DashboardPage() {
     const { data: p } = await supabase
       .from("profiles")
       .select(
-        "full_name, phone, whatsapp_number, country, dark_mode, months_remaining, role, updated_at"
+        "full_name, email, phone, whatsapp_number, country, dark_mode, months_remaining, role, updated_at"
       )
       .eq("id", user.id)
-      .single();
+      .maybeSingle();
     setProfile((p as any) || null);
-    // load enrollments (The single source of truth for all registrations)
+    // Load enrollments using actual columns in public.enrollments
     const { data: enr } = await supabase
       .from("enrollments")
       .select(
-        "id, program_id, skill_id, program_title, status, payment_status, created_at, duration_months, classroom_link, plan_id, defer_active, is_draft, type, amount, currency"
+        "id, program_id, skill_id, program_title, status, payment_status, created_at, duration_months, plan_id, defer_active, type, amount, currency, form_data"
       )
       .eq("user_id", user.id)
-      .eq("is_draft", false)
       .order("created_at", { ascending: false });
     
     const list = (enr as any[]) || [];
@@ -190,6 +191,9 @@ export default function DashboardPage() {
     const next = !profile.dark_mode;
     setProfile({ ...profile, dark_mode: next });
     document.documentElement.classList.toggle("dark", next);
+    try {
+      window.localStorage.setItem("mubeen-theme", next ? "dark" : "light");
+    } catch {}
     const { data: userData } = await supabase.auth.getUser();
     const user = userData.user;
     if (user)
@@ -243,22 +247,47 @@ export default function DashboardPage() {
 
   return (
     <main
-      className="bg-[hsl(var(--background))] min-h-screen px-6 py-24"
+      className="bg-[hsl(var(--background))] min-h-screen px-4 sm:px-6 py-10"
       role="main"
       aria-label="User dashboard"
     >
       <div className="container-page">
+        {!loading && profile && !profile.whatsapp_number && !dismissedWhatsappBanner && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
+            <div>
+              <strong>Complete your profile:</strong> Add your WhatsApp number so teachers and admins can send you class updates.
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                className="btn-primary py-1.5 px-3 text-xs"
+              >
+                Add WhatsApp
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedWhatsappBanner(true)}
+                aria-label="Dismiss reminder"
+                className="p-1 rounded hover:bg-amber-200/50 dark:hover:bg-amber-900/50"
+              >
+                <FiX className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <header className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-3xl md:text-4xl font-extrabold mb-1">
               Welcome{profile?.full_name ? ", " : ""}
-              <span className="bg-gradient-to-r from-emerald-500 via-amber-500 to-rose-500 bg-clip-text text-transparent">
+              <span className="bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-600 dark:from-sky-400 dark:via-blue-400 dark:to-indigo-400 bg-clip-text text-transparent">
                 {profile?.full_name || ""}
               </span>
             </h1>
             {enrollments[0] && (
               <p className="text-sm text-[hsl(var(--muted-foreground))]">
-                Enrollment ID:{" "}
+                Latest Enrollment:{" "}
                 <span className="font-semibold text-[hsl(var(--foreground))]">
                   #{enrollments[0].id}
                 </span>
@@ -266,38 +295,38 @@ export default function DashboardPage() {
             )}
           </div>
           <nav
-            className="flex items-center gap-2"
-            aria-label="Primary navigation"
+            className="flex flex-wrap items-center gap-2"
+            aria-label="Dashboard actions"
           >
             <button
+              type="button"
               onClick={() => load()}
               className="btn-outline"
               aria-label="Refresh dashboard data"
             >
               Refresh
             </button>
+            <Link
+              href="/dashboard/settings"
+              className="btn-outline no-underline hover:no-underline"
+            >
+              <FiSettings className="h-4 w-4" /> Settings
+            </Link>
             {(profile?.role === "admin" || profile?.role === "super_admin") && (
               <Link
                 href="/admin"
-                className="btn-outline"
+                className="btn-outline no-underline hover:no-underline"
                 aria-label="Go to admin dashboard"
               >
-                Admin
+                Admin Panel
               </Link>
             )}
             <Link
               href="/dashboard/registrations"
-              className="btn-primary"
+              className="btn-primary no-underline hover:no-underline"
               aria-label="View my registrations"
             >
               My Registrations
-            </Link>
-            <Link
-              href="/programs"
-              className="btn-outline"
-              aria-label="Browse available programs"
-            >
-              Browse Programs
             </Link>
           </nav>
         </header>
@@ -385,22 +414,28 @@ export default function DashboardPage() {
                 <FiMoon className="opacity-70" aria-hidden="true" /> Preferences
               </h2>
               <div className="mt-2 flex items-center justify-between">
-                <span className="text-[hsl(var(--muted-foreground))]">
+                <span className="text-sm text-[hsl(var(--muted-foreground))]">
                   Dark Mode
                 </span>
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!!profile?.dark_mode}
                   onClick={toggleDark}
-                  className={`px-3 py-1 rounded ${
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] ${
                     profile?.dark_mode
-                      ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                      : "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                      ? "bg-[hsl(var(--primary))]"
+                      : "bg-[hsl(var(--border))]"
                   }`}
                   aria-label={`Toggle dark mode, currently ${
                     profile?.dark_mode ? "on" : "off"
                   }`}
-                  aria-pressed={profile?.dark_mode}
                 >
-                  {profile?.dark_mode ? "On" : "Off"}
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      profile?.dark_mode ? "translate-x-6" : "translate-x-1"
+                    }`}
+                  />
                 </button>
               </div>
             </section>
@@ -588,26 +623,28 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {(showProfileModal ||
-        (!loading && profile && !profile.whatsapp_number)) && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+      {showProfileModal && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Update Profile">
           <div
-            className="absolute inset-0 bg-black/50"
-            onClick={() => {
-              if (profile?.whatsapp_number) setShowProfileModal(false);
-            }}
+            className="absolute inset-0 bg-black/50 backdrop-blur-xs"
+            onClick={() => setShowProfileModal(false)}
           />
-          <div className="relative z-10 w-full max-w-md card">
+          <div className="relative z-10 w-full max-w-md card shadow-xl">
             <div className="card-body">
-              <h3 className="text-lg font-semibold mb-3">Update Profile</h3>
-              {!profile?.whatsapp_number && (
-                <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded text-sm text-amber-800">
-                  <strong>Action Required:</strong> Please provide a working
-                  WhatsApp number to continue using the dashboard.
-                </div>
-              )}
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-lg font-semibold">Update Profile</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowProfileModal(false)}
+                  aria-label="Close modal"
+                  className="p-1 rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                >
+                  <FiX className="h-5 w-5" />
+                </button>
+              </div>
               <ProfileUpdateForm
-                initial={profile || {}}
+                initial={{ ...(profile || {}), email: email || undefined }}
+                onCancel={() => setShowProfileModal(false)}
                 onUpdated={(p) => {
                   setProfile(p);
                   setShowProfileModal(false);
@@ -623,6 +660,7 @@ export default function DashboardPage() {
 
 function ProfileUpdateForm({
   initial,
+  onCancel,
   onUpdated,
 }: {
   initial: {
@@ -633,6 +671,7 @@ function ProfileUpdateForm({
     email?: string;
     updated_at?: string;
   };
+  onCancel: () => void;
   onUpdated: (p: any) => void;
 }) {
   const [fullName, setFullName] = useState(initial.full_name || "");
@@ -641,24 +680,20 @@ function ProfileUpdateForm({
     initial.whatsapp_number || ""
   );
   const [country, setCountry] = useState(initial.country || "");
-  const [email, setEmail] = useState((initial as any).email || "");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
-  const lastUpdated = initial.updated_at
-    ? new Date(initial.updated_at).getTime()
-    : 0;
-  const canUpdate =
-    lastUpdated === 0 || Date.now() - lastUpdated > 30 * 24 * 60 * 60 * 1000;
-  const nextAllowed = null;
+  const [isError, setIsError] = useState(false);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setMsg("");
+    setIsError(false);
     const { data: userData } = await supabase.auth.getUser();
     const user = userData.user;
     if (user) {
-      if (!whatsappNumber) {
+      if (!whatsappNumber.trim()) {
+        setIsError(true);
         setMsg("WhatsApp number is required.");
         setSaving(false);
         return;
@@ -666,25 +701,24 @@ function ProfileUpdateForm({
       const { error } = await supabase
         .from("profiles")
         .update({
-          full_name: fullName,
-          phone,
-          whatsapp_number: whatsappNumber,
-          country,
-          email,
+          full_name: fullName.trim(),
+          phone: phone.trim(),
+          whatsapp_number: whatsappNumber.trim(),
+          country: country.trim(),
         })
         .eq("id", user.id);
       if (error) {
+        setIsError(true);
         setMsg(error.message);
       } else {
-        setMsg("Saved");
-        // Re-fetch updated profile and notify parent
+        setMsg("Profile saved.");
         const { data: p2 } = await supabase
           .from("profiles")
           .select(
-            "full_name, phone, whatsapp_number, country, dark_mode, months_remaining, role, updated_at"
+            "full_name, email, phone, whatsapp_number, country, dark_mode, months_remaining, role, updated_at"
           )
           .eq("id", user.id)
-          .single();
+          .maybeSingle();
         onUpdated(p2 || {});
       }
     }
@@ -693,44 +727,67 @@ function ProfileUpdateForm({
 
   return (
     <form onSubmit={save} className="grid grid-cols-1 gap-3">
-      <input
-        value={fullName}
-        onChange={(e) => setFullName(e.target.value)}
-        placeholder="Full Name"
-        className="input"
-      />
-      <input
-        value={phone}
-        onChange={(e) => setPhone(e.target.value)}
-        placeholder="Phone"
-        className="input"
-      />
-      <input
-        value={whatsappNumber}
-        onChange={(e) => setWhatsappNumber(e.target.value)}
-        placeholder="WhatsApp Number (Required)"
-        className={`input ${
-          !whatsappNumber ? "border-amber-400 focus:border-amber-500" : ""
-        }`}
-        required
-      />
-      <input
-        value={country}
-        onChange={(e) => setCountry(e.target.value)}
-        placeholder="Country"
-        className="input"
-      />
-      <input
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        placeholder="Email"
-        className="input"
-      />
-      <button disabled={saving} className="btn-primary">
-        {saving ? "Saving…" : "Save Profile"}
-      </button>
+      <div>
+        <label className="block text-xs font-medium text-[hsl(var(--muted-foreground))] mb-1">Full Name</label>
+        <input
+          value={fullName}
+          onChange={(e) => setFullName(e.target.value)}
+          placeholder="Your full name"
+          className="input"
+        />
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-[hsl(var(--muted-foreground))] mb-1">Phone Number</label>
+        <input
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          placeholder="+234..."
+          className="input"
+        />
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-[hsl(var(--muted-foreground))] mb-1">
+          WhatsApp Number <span className="text-red-500">*</span>
+        </label>
+        <input
+          value={whatsappNumber}
+          onChange={(e) => setWhatsappNumber(e.target.value)}
+          placeholder="+234..."
+          className={`input ${
+            !whatsappNumber ? "border-amber-400 focus:border-amber-500" : ""
+          }`}
+          required
+        />
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-[hsl(var(--muted-foreground))] mb-1">Country</label>
+        <input
+          value={country}
+          onChange={(e) => setCountry(e.target.value)}
+          placeholder="e.g., Nigeria"
+          className="input"
+        />
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-[hsl(var(--muted-foreground))] mb-1">Account Email (change in Settings)</label>
+        <input
+          value={initial.email || ""}
+          disabled
+          className="input opacity-70 cursor-not-allowed"
+        />
+      </div>
+      <div className="flex items-center justify-end gap-2 pt-2">
+        <button type="button" onClick={onCancel} className="btn-outline">
+          Cancel
+        </button>
+        <button type="submit" disabled={saving} className="btn-primary">
+          {saving ? "Saving…" : "Save Profile"}
+        </button>
+      </div>
       {msg && (
-        <p className="text-sm text-[hsl(var(--muted-foreground))]">{msg}</p>
+        <p className={`text-sm ${isError ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+          {msg}
+        </p>
       )}
     </form>
   );

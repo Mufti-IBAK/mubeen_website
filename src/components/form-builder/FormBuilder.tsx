@@ -21,7 +21,13 @@ import {
   FiLayout,
   FiUpload,
   FiClock,
+  FiArrowUp,
+  FiArrowDown,
+  FiCopy,
+  FiEye,
+  FiEdit3,
 } from "react-icons/fi";
+import { FormRenderer } from "./FormRenderer";
 
 export type FieldType =
   | "text"
@@ -50,6 +56,7 @@ export interface FormFieldDef {
   label: string;
   type: FieldType;
   required?: boolean;
+  placeholder?: string;
   description?: string;
   style?: FieldStyle; // visual styles for label/description when rendered
   options?: string[]; // for select/radio/checkbox
@@ -242,6 +249,23 @@ export const FormBuilder: React.FC<{
     onChange(next);
   };
 
+  const duplicateField = (idx: number) => {
+    const orig = schema.fields[idx];
+    if (!orig) return;
+    const copy: FormFieldDef = {
+      ...orig,
+      id: `${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      label: orig.label ? `${orig.label} (Copy)` : "",
+      options: orig.options ? [...orig.options] : undefined,
+      style: orig.style ? { ...orig.style } : undefined,
+    };
+    const arr = [...schema.fields];
+    arr.splice(idx + 1, 0, copy);
+    const next = { ...schema, fields: arr };
+    setSchema(next);
+    onChange(next);
+  };
+
   // Entrance animation (no opacity to avoid any lingering "faded" look)
   useEffect(() => {
     const ctx = gsap.context(() => {
@@ -273,8 +297,48 @@ export const FormBuilder: React.FC<{
 
   const [isAddingDrag, setIsAddingDrag] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  const [previewMode, setPreviewMode] = useState(false);
+
+  // Exclude unimplemented file upload and duplicate datetime from picker palette
+  const pickerTypes = types.filter((t) => t !== "file" && t !== "datetime");
 
   return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-end gap-2">
+        <div className="inline-flex rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-1">
+          <button
+            type="button"
+            onClick={() => setPreviewMode(false)}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              !previewMode
+                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            }`}
+          >
+            <FiEdit3 className="h-3.5 w-3.5" /> Builder
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreviewMode(true)}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              previewMode
+                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
+                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            }`}
+          >
+            <FiEye className="h-3.5 w-3.5" /> Live Preview
+          </button>
+        </div>
+      </div>
+
+      {previewMode ? (
+        <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
+          <div className="mb-4 rounded-md bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 px-3 py-2 text-xs text-sky-800 dark:text-sky-200">
+            Student Preview Mode — submissions here are not saved.
+          </div>
+          <FormRenderer schema={schema} onSubmit={() => {}} submitLabel="Preview Submit" />
+        </div>
+      ) : (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
       {/* Main editor */}
       <div
@@ -438,12 +502,40 @@ export const FormBuilder: React.FC<{
                       <span>{Meta.label}</span>
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveField(idx, idx - 1)}
+                      className="inline-flex items-center justify-center rounded-md border border-[hsl(var(--border))] p-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] disabled:opacity-30 transition"
+                      aria-label="Move field up"
+                      title="Move up"
+                    >
+                      <FiArrowUp className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === schema.fields.length - 1}
+                      onClick={() => moveField(idx, idx + 1)}
+                      className="inline-flex items-center justify-center rounded-md border border-[hsl(var(--border))] p-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] disabled:opacity-30 transition"
+                      aria-label="Move field down"
+                      title="Move down"
+                    >
+                      <FiArrowDown className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateField(idx)}
+                      className="inline-flex items-center justify-center rounded-md border border-[hsl(var(--border))] p-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition"
+                      aria-label="Duplicate field"
+                      title="Duplicate"
+                    >
+                      <FiCopy className="h-4 w-4" />
+                    </button>
                     <div
                       draggable
                       onDragStart={(e) => {
                         setDragIndex(idx);
-                        // Make the drag image subtle
                         const ghost =
                           e.currentTarget.parentElement?.parentElement;
                         if (ghost) {
@@ -454,21 +546,21 @@ export const FormBuilder: React.FC<{
                         setDragIndex(null);
                         setDropBeforeIndex(null);
                       }}
-                      className="inline-flex items-center gap-2 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] cursor-grab active:cursor-grabbing"
+                      className="hidden sm:inline-flex items-center rounded-md border border-[hsl(var(--border))] p-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition cursor-grab active:cursor-grabbing"
                       aria-label="Drag to reorder"
                       title="Drag to reorder"
                     >
-                      <FiMove />
+                      <FiMove className="h-4 w-4" />
                     </div>
                     <button
                       type="button"
                       onClick={() => removeField(f.id)}
-                      className="inline-flex items-center gap-2 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-2.5 py-1.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition"
                       aria-label="Remove field"
                       title="Remove"
                     >
-                      <FiTrash2 />
-                      <span className="text-sm">Remove</span>
+                      <FiTrash2 className="h-4 w-4" />
+                      <span className="text-xs font-medium hidden sm:inline">Remove</span>
                     </button>
                   </div>
                 </div>
@@ -645,31 +737,43 @@ export const FormBuilder: React.FC<{
                       </div>
                     )}
 
-                  {/* Required toggle (not for sections) */}
+                  {/* Placeholder & Required toggle (not for sections) */}
                   {!isSection && (
-                    <div className="flex items-center justify-between pt-1">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateField(f.id, { required: !f.required })
+                    <>
+                      {["text", "email", "tel", "number", "textarea", "select"].includes(f.type) && (
+                        <input
+                          className="input text-xs"
+                          placeholder="Placeholder hint (optional, e.g. Enter your full name)"
+                          value={f.placeholder || ""}
+                          onChange={(e) =>
+                            updateField(f.id, { placeholder: e.target.value })
                           }
-                          className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] ${
-                            f.required
-                              ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] border-transparent"
-                              : "border-[hsl(var(--border))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
-                          }`}
-                          aria-pressed={!!f.required}
-                        >
-                          <span className="h-2.5 w-2.5 rounded-full bg-current opacity-70" />
-                          Required
-                        </button>
-                      </div>
+                        />
+                      )}
+                      <div className="flex items-center justify-between pt-1">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateField(f.id, { required: !f.required })
+                            }
+                            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] ${
+                              f.required
+                                ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] border-transparent"
+                                : "border-[hsl(var(--border))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+                            }`}
+                            aria-pressed={!!f.required}
+                          >
+                            <span className="h-2.5 w-2.5 rounded-full bg-current opacity-70" />
+                            Required
+                          </button>
+                        </div>
 
-                      <span className="text-xs text-[hsl(var(--muted-foreground))]">
-                        Field ID: {f.id}
-                      </span>
-                    </div>
+                        <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                          Field ID: {f.id}
+                        </span>
+                      </div>
+                    </>
                   )}
                 </div>
               </div>
@@ -715,8 +819,8 @@ export const FormBuilder: React.FC<{
                 Close
               </button>
             </div>
-            <div className="grid grid-cols-1 gap-2">
-              {types.map((t) => {
+            <div className="grid grid-cols-1 gap-2 max-h-[65vh] overflow-y-auto">
+              {pickerTypes.map((t) => {
                 const Meta = TYPE_META[t];
                 if (!Meta) {
                   console.error(`Unknown field type in picker: ${t}`);
@@ -758,6 +862,8 @@ export const FormBuilder: React.FC<{
             </div>
           </div>
         </div>
+      )}
+    </div>
       )}
     </div>
   );

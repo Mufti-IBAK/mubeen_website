@@ -84,7 +84,7 @@ export default function LoginPage() {
           email,
           password,
           options: {
-            data: { full_name: fullName, phone, country },
+            data: { full_name: fullName, phone, whatsapp_number: phone, country },
             emailRedirectTo:
               typeof window !== "undefined"
                 ? `${window.location.origin}/auth/callback`
