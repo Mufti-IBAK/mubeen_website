@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { ProgramCard, Program } from "@/components/ProgramCard";
+import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
 import React from "react";
 
-export const revalidate = 120;
+export const revalidate = 60;
 
 export const metadata: Metadata = {
   title: "Programs",
@@ -45,37 +46,16 @@ async function ProgramsPage(): Promise<React.JSX.Element> {
       });
     }
 
-    // Fetch slot counts (enrollments with status='paid' or 'registered')
-    const { data: enrollmentCounts } = await supabase
-      .from("enrollments")
-      .select("program_id")
-      .or("status.eq.paid,status.eq.registered");
+    // Fetch live slot counts via server-only aggregate helper (bypasses anon RLS without exposing PII)
+    const liveStats = await getLiveCatalogStats();
 
-    const enrollCountMap: Record<number, number> = {};
-    (enrollmentCounts || []).forEach((e: any) => {
-      if (e.program_id) {
-        enrollCountMap[e.program_id] = (enrollCountMap[e.program_id] || 0) + 1;
-      }
-    });
-
-    programs = ((data || []) as Program[]).map((p) => {
-      // Map subscription types to display format
-      let period = "";
-      const subType = subMap[p.id];
-      if (subType === "monthly") period = "/mo";
-      else if (subType === "yearly") period = "/yr";
-      else if (subType === "weekly") period = "/wk";
-      else if (subType === "one-time" || subType === "onetime")
-        period = "/once";
-
-      return {
-        ...p,
-        paid_count: enrollCountMap[p.id] || 0,
-        price_start: plansMap[p.id]
-          ? `${currencyMap[p.id]} ${plansMap[p.id].toLocaleString()}${period}`
-          : undefined,
-      };
-    });
+    programs = ((data || []) as Program[]).map((p) => ({
+      ...p,
+      paid_count: liveStats.programPaidCounts[p.id] || 0,
+      price_start: plansMap[p.id]
+        ? formatPriceTag(plansMap[p.id], currencyMap[p.id], subMap[p.id])
+        : undefined,
+    }));
   } catch (error: any) {
     fetchError = true;
     // Log error server-side but don't crash

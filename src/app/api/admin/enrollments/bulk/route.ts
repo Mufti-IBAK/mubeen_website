@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin-auth";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 // Bulk admin actions for enrollments using service role and RPC.
 // Body: { action: 'mark_paid'|'refund'|'transfer', ids: number[], target_program_id?: number }
@@ -52,6 +53,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'rpc_failed', details: t }, { status: 500 });
       }
       ids.forEach(id => { results[id] = { ok: true, payment_status: 'paid' }; });
+      revalidateCatalogPaths();
       return NextResponse.json({ ok: true, results });
     }
 

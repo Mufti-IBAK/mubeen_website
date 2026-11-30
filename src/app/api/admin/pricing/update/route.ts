@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 function env(name: string, fallback?: string) {
   const v = process.env[name] ?? fallback;
@@ -112,6 +113,7 @@ export async function POST(req: NextRequest) {
 
     if (error) throw error;
 
+    revalidateCatalogPaths();
     return NextResponse.json({ ok: true });
   } catch (error: any) {
     console.error("Pricing Update Error:", error);

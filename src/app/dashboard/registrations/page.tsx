@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/use-toast";
 import { ensureAbsoluteUrl } from "@/lib/utils";
+import { useLiveSync } from "@/hooks/useLiveSync";
 
 type Enrollment = {
   id: number;
@@ -154,6 +155,8 @@ export default function DashboardRegistrationsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useLiveSync(load);
 
   const inProgress = useMemo(() => {
     // Show only success_enroll records per product requirement

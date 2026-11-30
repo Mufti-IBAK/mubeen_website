@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 function getEnv(name: string, fallback?: string) {
   const v = process.env[name] ?? fallback;
@@ -223,6 +224,7 @@ export async function POST(req: NextRequest) {
       });
     } catch {}
 
+    revalidateCatalogPaths();
     return NextResponse.json({ ok: true, id: row?.id }, { status: 200 });
   } catch (err: any) {
     return NextResponse.json(

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 function getEnv(name: string) {
   const v = process.env[name];
@@ -60,6 +61,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         throw error;
     }
 
+    revalidateCatalogPaths();
     return NextResponse.json({ ok: true });
   } catch (e: any) {
     console.error("Update failed:", e);

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 function env(name: string, fallback?: string) {
   const v = process.env[name] ?? fallback;
@@ -76,6 +77,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const { error } = await supabaseAdmin.from("programs").update(patch).eq("id", programId);
     if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
 
+    revalidateCatalogPaths();
     return NextResponse.json({ ok: true });
   } catch (e: any) {
     return NextResponse.json({ ok: false, error: e?.message || "Server error" }, { status: 500 });

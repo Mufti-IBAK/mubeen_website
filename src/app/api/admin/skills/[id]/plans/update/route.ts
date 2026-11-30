@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 function getBearer(req: NextRequest) {
   const h =
@@ -93,6 +94,7 @@ export async function POST(
       if (error) throw error;
     }
 
+    revalidateCatalogPaths();
     return NextResponse.json({ ok: true });
   } catch (e: any) {
     console.error(e);

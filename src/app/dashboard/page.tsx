@@ -9,6 +9,7 @@ import { FiUser, FiClipboard, FiSend, FiMoon, FiSettings, FiX } from "react-icon
 import { useRouter } from "next/navigation";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ensureAbsoluteUrl } from "@/lib/utils";
+import { useLiveSync } from "@/hooks/useLiveSync";
 
 type Enrollment = {
   id: number;
@@ -185,6 +186,8 @@ export default function DashboardPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useLiveSync(load);
 
   const toggleDark = async () => {
     if (!profile) return;

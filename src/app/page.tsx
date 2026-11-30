@@ -10,17 +10,19 @@ import { FaqAccordion } from "@/components/FaqAccordion";
 import { CoursesSlider } from "@/components/home/CoursesSlider";
 import { SkillsSlider } from "@/components/home/SkillsSlider";
 import { Program } from "@/components/ProgramCard";
+import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
 
-export const revalidate = 300;
+export const revalidate = 60;
 
 export default async function HomePage() {
-  // Fetch testimonials, quotes, programs, skills, and unified pricing plans concurrently
-  const [testimonialsResult, quotesResult, programsResult, skillsResult, pricingResult] = await Promise.all([
+  // Fetch testimonials, quotes, programs, skills, unified pricing plans, and live slot counts concurrently
+  const [testimonialsResult, quotesResult, programsResult, skillsResult, pricingResult, liveStats] = await Promise.all([
     supabase.from('testimonials').select('*'),
     supabase.from('quotes').select('*'),
     supabase.from('programs').select('*').order('is_flagship', { ascending: false }),
     supabase.from('skills').select('*').order('is_flagship', { ascending: false }),
-    supabase.from('pricing_plans').select('entity_type, entity_id, price, currency'),
+    supabase.from('pricing_plans').select('entity_type, entity_id, price, currency, subscription_type'),
+    getLiveCatalogStats(),
   ]);
 
   if ((testimonialsResult as any)?.error) {
@@ -33,31 +35,28 @@ export default async function HomePage() {
   const testimonials: Testimonial[] = ((testimonialsResult as any)?.data ?? []) as Testimonial[];
   const quotes: Quote[] = ((quotesResult as any)?.data ?? []) as Quote[];
 
-  // Build lowest starting price maps from unified pricing_plans
+  // Build lowest starting price + payment period maps from unified pricing_plans
   const allPlans = ((pricingResult as any)?.data ?? []) as Array<{
     entity_type: string;
     entity_id: number;
     price: number;
     currency: string;
+    subscription_type?: string | null;
   }>;
 
-  const plansMap: Record<number, number> = {};
-  const currencyMap: Record<number, string> = {};
-  const skillPlansMap: Record<number, number> = {};
-  const skillCurrencyMap: Record<number, string> = {};
+  const programPlanMap: Record<number, { price: number; currency: string; sub?: string | null }> = {};
+  const skillPlanMap: Record<number, { price: number; currency: string; sub?: string | null }> = {};
 
   for (const p of allPlans) {
     const price = Number(p.price || 0);
     if (price <= 0) continue;
     if (p.entity_type === 'program') {
-      if (!plansMap[p.entity_id] || price < plansMap[p.entity_id]) {
-        plansMap[p.entity_id] = price;
-        currencyMap[p.entity_id] = p.currency || 'NGN';
+      if (!programPlanMap[p.entity_id] || price < programPlanMap[p.entity_id].price) {
+        programPlanMap[p.entity_id] = { price, currency: p.currency || 'NGN', sub: p.subscription_type };
       }
     } else if (p.entity_type === 'skill') {
-      if (!skillPlansMap[p.entity_id] || price < skillPlansMap[p.entity_id]) {
-        skillPlansMap[p.entity_id] = price;
-        skillCurrencyMap[p.entity_id] = p.currency || 'NGN';
+      if (!skillPlanMap[p.entity_id] || price < skillPlanMap[p.entity_id].price) {
+        skillPlanMap[p.entity_id] = { price, currency: p.currency || 'NGN', sub: p.subscription_type };
       }
     }
   }
@@ -65,13 +64,19 @@ export default async function HomePage() {
   const rawPrograms = ((programsResult as any)?.data ?? []) as Program[];
   const programs = rawPrograms.map(p => ({
     ...p,
-    price_start: plansMap[p.id] ? `${currencyMap[p.id]} ${plansMap[p.id].toLocaleString()}` : undefined
+    paid_count: liveStats.programPaidCounts[p.id] || 0,
+    price_start: programPlanMap[p.id]
+      ? formatPriceTag(programPlanMap[p.id].price, programPlanMap[p.id].currency, programPlanMap[p.id].sub)
+      : undefined
   }));
 
   const rawSkills = ((skillsResult as any)?.data ?? []) as Program[];
   const skills = rawSkills.map(p => ({
     ...p,
-    price_start: skillPlansMap[p.id] ? `${skillCurrencyMap[p.id]} ${skillPlansMap[p.id].toLocaleString()}` : undefined
+    paid_count: liveStats.skillPaidCounts[p.id] || 0,
+    price_start: skillPlanMap[p.id]
+      ? formatPriceTag(skillPlanMap[p.id].price, skillPlanMap[p.id].currency, skillPlanMap[p.id].sub)
+      : undefined
   }));
 
   const faqData = [
@@ -96,7 +101,10 @@ export default async function HomePage() {
   return (
     <>
       <HeroIslamic />
-      <StatsBand />
+      <StatsBand
+        studentCount={liveStats.totalStudents}
+        programCount={programs.length + skills.length}
+      />
       <CoreValuesSection />
       <HighlightCards />
       <CoursesSlider programs={programs} />

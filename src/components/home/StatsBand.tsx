@@ -5,14 +5,27 @@ import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 
-const stats = [
-  { label: "Years of Service", value: "5+" },
-  { label: "Students", value: "100+" },
-  { label: "Programs", value: "10+" },
-  { label: "Weekly Sessions", value: "5+" },
-];
+interface StatsBandProps {
+  studentCount?: number;
+  programCount?: number;
+}
 
-export const StatsBand: React.FC = () => {
+export const StatsBand: React.FC<StatsBandProps> = ({
+  studentCount,
+  programCount,
+}) => {
+  const stats = [
+    { label: "Years of Service", value: "5+" },
+    {
+      label: "Registered Learners",
+      value: studentCount && studentCount > 0 ? `${studentCount}+` : "50+",
+    },
+    {
+      label: "Active Courses",
+      value: programCount && programCount > 0 ? String(programCount) : "5+",
+    },
+    { label: "Weekly Sessions", value: "5+" },
+  ];
   const root = useRef<HTMLDivElement>(null);
 
   useGSAP(() => {

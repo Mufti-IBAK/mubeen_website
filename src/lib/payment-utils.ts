@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { SupabaseClient } from "@supabase/supabase-js";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 export interface RichPaymentMeta {
   bank_name: string;
@@ -377,5 +378,6 @@ export async function finalizePayment(
     raw_meta: params.richMeta as unknown as Record<string, unknown>,
   });
 
+  revalidateCatalogPaths();
   return { ok: true, enrollment_id: params.enrollmentId };
 }

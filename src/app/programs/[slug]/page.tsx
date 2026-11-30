@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { supabase } from '@/lib/supabaseClient';
+import { formatPriceTag, getLiveCatalogStats } from '@/lib/catalog-data';
 import { notFound } from 'next/navigation';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -50,16 +51,31 @@ export default async function ProgramDetailPage({ params }: { params: Promise<{ 
   const deadlineAt = deadlineStr ? new Date(deadlineStr) : null;
   const isDeadlinePassed = !!deadlineAt && deadlineAt.getTime() < now.getTime();
 
-  // Slot logic
-  const { count: paidCount } = await supabase
-    .from('enrollments')
-    .select('*', { count: 'exact', head: true })
-    .eq('program_id', program.id)
-    .or('status.eq.paid,status.eq.registered');
-  
+  // Live slot count + authoritative pricing plan
+  const [liveStats, { data: pricingPlan }] = await Promise.all([
+    getLiveCatalogStats(),
+    supabase
+      .from('pricing_plans')
+      .select('price, currency, subscription_type')
+      .eq('entity_type', 'program')
+      .eq('entity_id', program.id)
+      .order('price', { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  const paidCount = liveStats.programPaidCounts[program.id] || 0;
+  const priceTag = pricingPlan
+    ? formatPriceTag(
+        (pricingPlan as any).price,
+        (pricingPlan as any).currency,
+        (pricingPlan as any).subscription_type
+      )
+    : undefined;
+
   const maxSlots = program.max_slots as number | null;
-  const isFull = maxSlots !== null && (paidCount || 0) >= maxSlots;
-  const slotsLeft = maxSlots !== null ? Math.max(0, maxSlots - (paidCount || 0)) : null;
+  const isFull = maxSlots !== null && paidCount >= maxSlots;
+  const slotsLeft = maxSlots !== null ? Math.max(0, maxSlots - paidCount) : null;
 
   const isClosed = isDeadlinePassed || isFull;
   const closedMessage = isFull ? "Registration Full" : "Registration closed";
@@ -112,6 +128,12 @@ export default async function ProgramDetailPage({ params }: { params: Promise<{ 
               <div className="p-6 rounded-lg bg-brand-bg">
                 <h3 className="mb-4 text-lg font-semibold text-brand-dark font-heading">Key Information</h3>
                 <div className="space-y-4">
+                  {priceTag && (
+                    <div>
+                      <p className="text-sm text-brand-dark/60">Tuition / Fee</p>
+                      <p className="font-bold text-xl text-brand-primary">{priceTag}</p>
+                    </div>
+                  )}
                   <div>
                     <p className="text-sm text-brand-dark/60">Duration</p>
                     <p className="font-semibold text-brand-dark">{program.duration}</p>

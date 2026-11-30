@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { ProgramCard, Program } from "@/components/ProgramCard";
+import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
 import React from "react";
 
-export const revalidate = 120;
+export const revalidate = 60;
 
 export const metadata: Metadata = {
   title: "Skill-Up Programs",
@@ -42,34 +43,16 @@ async function ProgramsPage(): Promise<React.JSX.Element> {
       });
     }
 
-    // Fetch slot counts (enrollments with status='paid' or 'registered')
-    const { data: enrollmentCounts } = await supabase
-      .from("enrollments")
-      .select("skill_id")
-      .or('status.eq.paid,status.eq.registered');
+    // Fetch live slot counts via server-only aggregate helper
+    const liveStats = await getLiveCatalogStats();
 
-    const enrollCountMap: Record<number, number> = {};
-    (enrollmentCounts || []).forEach((e: any) => {
-      if (e.skill_id) {
-        enrollCountMap[e.skill_id] = (enrollCountMap[e.skill_id] || 0) + 1;
-      }
-    });
-
-    programs = ((data || []) as any[]).map(s => {
-       // Map subscription types to display format
-       let period = '';
-       const subType = subMap[s.id];
-       if (subType === 'monthly') period = '/mo';
-       else if (subType === 'yearly') period = '/yr';
-       else if (subType === 'weekly') period = '/wk';
-       else if (subType === 'one-time' || subType === 'onetime') period = '/once';
-       
-       return {
-         ...s,
-         paid_count: enrollCountMap[s.id] || 0,
-         price_start: plansMap[s.id] ? `${currencyMap[s.id]} ${plansMap[s.id].toLocaleString()}${period}` : undefined
-       };
-    });
+    programs = ((data || []) as any[]).map((s) => ({
+      ...s,
+      paid_count: liveStats.skillPaidCounts[s.id] || 0,
+      price_start: plansMap[s.id]
+        ? formatPriceTag(plansMap[s.id], currencyMap[s.id], subMap[s.id])
+        : undefined,
+    }));
   } catch (error: any) {
     fetchError = true;
     // Log error server-side but don't crash

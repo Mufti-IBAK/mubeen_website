@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
+import { revalidateCatalogPaths } from "@/lib/revalidate";
 
 function env(name: string, fb?: string) {
   const v = process.env[name] ?? fb;
@@ -119,6 +120,7 @@ export async function PUT(
         return NextResponse.json({ error: "insert_failed" }, { status: 500 });
     }
 
+    revalidateCatalogPaths();
     return NextResponse.json({ ok: true });
   } catch (e: any) {
     return NextResponse.json(

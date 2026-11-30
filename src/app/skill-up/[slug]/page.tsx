@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
+import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
 import { notFound } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
@@ -84,16 +85,13 @@ export default async function ProgramDetailPage({
   const deadlineAt = deadlineStr ? new Date(deadlineStr) : null;
   const isDeadlinePassed = !!deadlineAt && deadlineAt.getTime() < now.getTime();
 
-  // Slot logic
-  const { count: paidCount } = await supabase
-    .from('enrollments')
-    .select('*', { count: 'exact', head: true })
-    .eq('skill_id', program.id)
-    .or('status.eq.paid,status.eq.registered');
-  
+  // Live slot count via server-only aggregate helper
+  const liveStats = await getLiveCatalogStats();
+  const paidCount = liveStats.skillPaidCounts[program.id] || 0;
+
   const maxSlots = program.max_slots as number | null;
-  const isFull = maxSlots !== null && (paidCount || 0) >= maxSlots;
-  const slotsLeft = maxSlots !== null ? Math.max(0, maxSlots - (paidCount || 0)) : null;
+  const isFull = maxSlots !== null && paidCount >= maxSlots;
+  const slotsLeft = maxSlots !== null ? Math.max(0, maxSlots - paidCount) : null;
 
   const isClosed = isDeadlinePassed || isFull;
   const closedMessage = isFull ? "Registration Full" : "Registration closed";
