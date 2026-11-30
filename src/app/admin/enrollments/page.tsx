@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { useLiveSync } from "@/hooks/useLiveSync";
 import Link from "next/link";
 import {
   FaSearch,
@@ -77,6 +78,8 @@ export default function MasterRegistryPage() {
     fetchItems();
   }, [fetchItems]);
 
+  useLiveSync(fetchItems, 30000);
+
   // Fetch programs for filter
   useEffect(() => {
     const fetchPrograms = async () => {
@@ -110,7 +113,11 @@ export default function MasterRegistryPage() {
           <FaExclamationCircle /> Cancelled
         </span>
       );
-    if (item.payment_status?.toLowerCase() === "paid")
+    if (
+      item.payment_status?.toLowerCase() === "paid" ||
+      item.status === "paid" ||
+      item.status === "active"
+    )
       return (
         <span className="badge badge-success gap-1">
           <FaCheckCircle /> Paid

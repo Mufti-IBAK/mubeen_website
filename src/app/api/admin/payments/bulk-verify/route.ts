@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { cookies } from "next/headers";
-import { finalizePayment, constructRichMeta } from "@/lib/payment-utils";
+import { requireAdmin } from "@/lib/admin-auth";
+import { verifyEnrollmentWithFlutterwave } from "@/lib/payment-utils";
 
 function getEnv(name: string) {
   const v = process.env[name];
@@ -9,49 +9,33 @@ function getEnv(name: string) {
   return v;
 }
 
-async function isAdmin(req: NextRequest) {
-  const url = getEnv("NEXT_PUBLIC_SUPABASE_URL");
-  const service = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
-  
-  const authHeader = req.headers.get("authorization");
-  let token = authHeader?.replace(/^Bearer\s+/i, "");
-  if (!token) {
-    const c = await cookies();
-    token = c.get("sb-access-token")?.value;
-  }
-  
-  if (!token) return false;
-
-  const admin = createClient(url, service!);
-  const { data: { user }, error: authError } = await admin.auth.getUser(token);
-  if (authError || !user) return false;
-
-  const { data: profile } = await admin.from("profiles").select("role").eq("id", user.id).single();
-  return profile?.role === "admin" || profile?.role === "super_admin";
-}
-
 export async function POST(req: NextRequest) {
   try {
-    // Admin check
-    if (!(await isAdmin(req))) {
+    const adminUser = await requireAdmin(req);
+    if (!adminUser) {
       return NextResponse.json({ error: "unauthorized" }, { status: 403 });
     }
 
     const FLW_SK = getEnv("FLUTTERWAVE_SECRET_KEY");
     const SUPABASE_URL = getEnv("NEXT_PUBLIC_SUPABASE_URL");
-    const SUPABASE_SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
+    const SUPABASE_SERVICE =
+      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
     const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE!);
 
-    // Get all enrollments with tx_ref that are unpaid
+    // Fetch all active/pending unpaid enrollments (not cancelled), ordered newest first
     const { data: enrollments, error: fetchErr } = await admin
-      .from('enrollments')
-      .select('*')
-      .eq('payment_status', 'unpaid')
-      .not('tx_ref', 'is', null)
-      .neq('tx_ref', '');
+      .from("enrollments")
+      .select("id, user_name, user_email, program_title, tx_ref, status, payment_status")
+      .eq("payment_status", "unpaid")
+      .neq("status", "cancelled")
+      .order("created_at", { ascending: false })
+      .limit(100);
 
     if (fetchErr) {
-      return NextResponse.json({ ok: false, error: fetchErr.message }, { status: 500 });
+      return NextResponse.json(
+        { ok: false, error: fetchErr.message },
+        { status: 500 }
+      );
     }
 
     let verified = 0;
@@ -62,57 +46,36 @@ export async function POST(req: NextRequest) {
 
     for (const enrollment of enrollments || []) {
       try {
-        // Verify with Flutterwave
-        const res = await fetch(
-          `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(enrollment.tx_ref)}`,
-          { headers: { Authorization: `Bearer ${FLW_SK}` } }
+        const res = await verifyEnrollmentWithFlutterwave(
+          admin,
+          FLW_SK,
+          enrollment.id
         );
 
-        if (!res.ok) {
-          failed++;
-          errors.push({ id: enrollment.id, error: `FLW API error: ${res.status}` });
+        if (res.ok && res.alreadyPaid) {
+          alreadyPaid++;
           continue;
         }
 
-        const json = await res.json();
-        const data = json.data;
-
-        if (data.status !== 'successful') {
-          failed++;
-          errors.push({ id: enrollment.id, error: `Transaction not successful: ${data.status}` });
-          continue;
-        }
-
-        // Extract rich metadata via shared helper
-        const richMeta = constructRichMeta(data);
-
-        // Update enrollment via shared utility
-        const { ok: finalOk, error: finalErr } = await finalizePayment(admin, {
-          enrollmentId: enrollment.id,
-          amount: Number(data.amount),
-          currency: data.currency,
-          transactionId: String(data.id),
-          flwRef: data.flw_ref,
-          txRef: enrollment.tx_ref,
-          richMeta
-        });
-
-        if (!finalOk) {
-          failed++;
-          errors.push({ id: enrollment.id, error: finalErr });
-        } else {
+        if (res.ok && res.verified) {
           verified++;
           verifiedEnrollments.push({
             id: enrollment.id,
             user_name: enrollment.user_name,
             user_email: enrollment.user_email,
-            program_title: enrollment.program_title,
-            amount: Number(data.amount),
-            currency: data.currency,
-            tx_ref: enrollment.tx_ref,
-            flw_ref: data.flw_ref,
-            bank: richMeta.bank_name,
-            originator: richMeta.originator_name
+            program_title: enrollment.program_title || "Program Enrollment",
+            amount: Number(res.data?.amount || 0),
+            currency: res.data?.currency || "NGN",
+            tx_ref: res.data?.tx_ref || enrollment.tx_ref,
+            flw_ref: res.data?.flw_ref || "",
+            bank: res.richMeta?.bank_name || "N/A",
+            originator: res.richMeta?.originator_name || "N/A",
+          });
+        } else {
+          failed++;
+          errors.push({
+            id: enrollment.id,
+            error: res.error || "Not paid on Flutterwave",
           });
         }
       } catch (e: any) {
@@ -121,6 +84,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Fetch webhook health summary so admins can verify Flutterwave webhooks are arriving
+    const { data: webhookEvents } = await admin
+      .from("payment_events")
+      .select("status, created_at")
+      .eq("event_type", "webhook_received")
+      .order("created_at", { ascending: false })
+      .limit(20);
+
     return NextResponse.json({
       ok: true,
       summary: {
@@ -128,11 +99,15 @@ export async function POST(req: NextRequest) {
         verified,
         already_paid: alreadyPaid,
         failed,
-        errors: errors.slice(0, 10),
-        verified_enrollments: verifiedEnrollments
-      }
+        errors: errors.slice(0, 20),
+        verified_enrollments: verifiedEnrollments,
+        webhook_health: {
+          recent_count: webhookEvents?.length || 0,
+          last_received_at: webhookEvents?.[0]?.created_at || null,
+          last_status: webhookEvents?.[0]?.status || null,
+        },
+      },
     });
-
   } catch (e: any) {
     console.error("Bulk verify error:", e);
     return NextResponse.json(

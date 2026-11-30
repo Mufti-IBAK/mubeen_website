@@ -43,10 +43,10 @@ export async function POST(req: NextRequest) {
     const results: Record<string, any> = {};
 
     if (action === 'mark_paid') {
-      // Use RPC to set payment_status='paid'
+      // Use RPC to set both status='active' and payment_status='paid' so rows never split-brain
       const rpc = await rest(`/rest/v1/rpc/bulk_update_enrollments`, {
         method: 'POST',
-        body: JSON.stringify({ ids, new_status: null, new_payment_status: 'paid' }),
+        body: JSON.stringify({ ids, new_status: 'active', new_payment_status: 'paid' }),
       });
       if (!rpc.ok) {
         const t = await rpc.text();

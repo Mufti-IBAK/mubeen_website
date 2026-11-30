@@ -74,6 +74,8 @@ export default function DashboardRegistrationsPage() {
   const [classLinks, setClassLinks] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [userEmail, setUserEmail] = useState("");
+  const [verifyingId, setVerifyingId] = useState<number | null>(null);
+  const lastAutoVerifyRef = React.useRef<number>(0);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -91,6 +93,7 @@ export default function DashboardRegistrationsPage() {
         "id, program_id, skill_id, user_id, status, payment_status, created_at, plan_id, amount, currency, description, subscription_type, expires_at"
       )
       .or(`user_id.eq.${user.id},user_email.eq.${user.email ?? ""}`)
+      .neq("status", "cancelled")
       .order("created_at", { ascending: false });
 
     const list = (enr as any[]) || [];
@@ -151,12 +154,90 @@ export default function DashboardRegistrationsPage() {
     }
 
     setLoading(false);
-  }, []);
+
+    // Background auto-verify for pending enrollments (throttled to once every 30s)
+    // Rescues mobile bank-transfer users whose Chrome tab reloaded and skipped /payment-success
+    const now = Date.now();
+    const pendingList = list
+      .filter(
+        (r) =>
+          r.payment_status !== "paid" &&
+          r.status !== "active" &&
+          r.status !== "paid" &&
+          r.status !== "cancelled"
+      )
+      .slice(0, 3);
+
+    if (pendingList.length > 0 && now - lastAutoVerifyRef.current > 30000) {
+      lastAutoVerifyRef.current = now;
+      let anyVerified = false;
+      for (const p of pendingList) {
+        try {
+          const res = await fetch(`/api/payments/verify?id=${p.id}`, {
+            cache: "no-store",
+          });
+          const j = await res.json().catch(() => ({}));
+          if (res.ok && j?.ok) {
+            anyVerified = true;
+          }
+        } catch {}
+      }
+      if (anyVerified) {
+        toast({
+          title: "Payment Confirmed!",
+          description: "Your bank transfer was verified and your enrollment is now active.",
+        });
+        // Reload fresh rows from Supabase
+        const { data: refreshed } = await supabase
+          .from("enrollments")
+          .select(
+            "id, program_id, skill_id, user_id, status, payment_status, created_at, plan_id, amount, currency, description, subscription_type, expires_at"
+          )
+          .or(`user_id.eq.${user.id},user_email.eq.${user.email ?? ""}`)
+          .neq("status", "cancelled")
+          .order("created_at", { ascending: false });
+        if (refreshed) setSuccessPayments(refreshed as any[]);
+      }
+    }
+  }, [toast]);
   useEffect(() => {
     load();
   }, [load]);
 
   useLiveSync(load);
+
+  const handleManualVerify = async (enrollmentId: number) => {
+    setVerifyingId(enrollmentId);
+    try {
+      const res = await fetch(`/api/payments/verify?id=${enrollmentId}`, {
+        cache: "no-store",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.ok) {
+        toast({
+          title: "Payment Verified",
+          description: "Your enrollment is now active!",
+        });
+        await load();
+      } else {
+        toast({
+          title: "Not Confirmed Yet",
+          description:
+            json?.details ||
+            "Flutterwave hasn't confirmed this payment yet. If you just transferred, wait 30 seconds and try again.",
+          variant: "destructive",
+        });
+      }
+    } catch {
+      toast({
+        title: "Network Error",
+        description: "Could not reach verification server. Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setVerifyingId(null);
+    }
+  };
 
   const inProgress = useMemo(() => {
     // Show only success_enroll records per product requirement
@@ -283,19 +364,33 @@ export default function DashboardRegistrationsPage() {
 
                       {/* Actions */}
                       <div className="flex flex-wrap gap-2 mt-2">
-                        {(r.status === "pending" ||
-                          r.payment_status === "unpaid") && (
-                          <a
-                            href={`/payment?${
-                              r.skill_id
-                                ? `skill=${r.skill_id}`
-                                : `program=${r.program_id}`
-                            }${r.id ? `&enrollment_id=${r.id}` : ""}`}
-                            className="btn-primary flex-1 text-center"
-                          >
-                            Pay Now
-                          </a>
-                        )}
+                        {r.status !== "cancelled" &&
+                          r.payment_status !== "paid" &&
+                          r.status !== "active" &&
+                          r.status !== "paid" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleManualVerify(r.id)}
+                                disabled={verifyingId === r.id}
+                                className="btn-outline flex-1 text-center disabled:opacity-60"
+                              >
+                                {verifyingId === r.id
+                                  ? "Checking…"
+                                  : "Verify Payment"}
+                              </button>
+                              <a
+                                href={`/payment?${
+                                  r.skill_id
+                                    ? `skill=${r.skill_id}`
+                                    : `program=${r.program_id}`
+                                }${r.id ? `&enrollment_id=${r.id}` : ""}`}
+                                className="btn-primary flex-1 text-center"
+                              >
+                                Pay Now
+                              </a>
+                            </>
+                          )}
                         {/* Renew Button (for non-one-time, paid subscriptions) */}
                         {(r.payment_status === "paid" ||
                           r.status === "paid" ||

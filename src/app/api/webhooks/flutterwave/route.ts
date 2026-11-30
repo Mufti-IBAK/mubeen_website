@@ -5,6 +5,7 @@ import {
   constructRichMeta,
   safeEqual,
   verifyFlutterwaveTransactionById,
+  logPaymentEvent,
 } from "@/lib/payment-utils";
 
 function env(name: string) {
@@ -15,6 +16,10 @@ function env(name: string) {
 
 export async function POST(req: NextRequest) {
   try {
+    const SUPABASE_URL = env("NEXT_PUBLIC_SUPABASE_URL");
+    const SERVICE = env("SUPABASE_SERVICE_ROLE_KEY");
+    const admin = createClient(SUPABASE_URL, SERVICE);
+
     const sig = req.headers.get("verif-hash") || "";
     const secret =
       process.env.FLUTTERWAVE_WEBHOOK_SECRET ||
@@ -22,6 +27,11 @@ export async function POST(req: NextRequest) {
       process.env.FLW_SECRET_HASH ||
       "";
     if (!secret || !safeEqual(sig, secret)) {
+      await logPaymentEvent(admin, {
+        event_type: "webhook_received",
+        status: "rejected_signature",
+        reason: !secret ? "webhook_secret_not_configured" : "invalid_verif_hash",
+      });
       return NextResponse.json({ ok: false }, { status: 403 });
     }
 
@@ -29,6 +39,16 @@ export async function POST(req: NextRequest) {
     const rawData = payload?.data || {};
     const txId = rawData?.id;
     const rawTxRef = String(rawData?.tx_ref || "");
+
+    await logPaymentEvent(admin, {
+      event_type: "webhook_received",
+      tx_ref: rawTxRef || null,
+      transaction_id: txId ? String(txId) : null,
+      amount: rawData?.amount ? Number(rawData.amount) : null,
+      currency: rawData?.currency ? String(rawData.currency) : null,
+      status: String(rawData?.status || payload?.event || "received"),
+      raw_meta: { event: payload?.event || null },
+    });
 
     if (!txId || !rawTxRef) {
       return NextResponse.json(
@@ -58,18 +78,33 @@ export async function POST(req: NextRequest) {
     const amount = Number(verified.amount || 0);
     const currency = String(verified.currency || "NGN");
 
-    const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(tx_ref);
-    if (!m) {
+    // Resolve enrollmentId: payment_attempts first -> tx_ref regex -> Flutterwave meta
+    let enrollmentId = 0;
+    const { data: attempt } = await admin
+      .from("payment_attempts")
+      .select("enrollment_id")
+      .eq("tx_ref", tx_ref)
+      .maybeSingle();
+
+    if (attempt?.enrollment_id) {
+      enrollmentId = Number(attempt.enrollment_id);
+    } else {
+      const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(tx_ref);
+      if (m) {
+        enrollmentId = Number(m[1]);
+      } else if (verified?.meta?.enrollment_id || verified?.meta?.success_enroll_id) {
+        enrollmentId = Number(
+          verified.meta.enrollment_id || verified.meta.success_enroll_id
+        );
+      }
+    }
+
+    if (!enrollmentId || Number.isNaN(enrollmentId)) {
       return NextResponse.json(
         { ok: false, error: "invalid_ref" },
         { status: 400 }
       );
     }
-    const enrollmentId = Number(m[1]);
-
-    const SUPABASE_URL = env("NEXT_PUBLIC_SUPABASE_URL");
-    const SERVICE = env("SUPABASE_SERVICE_ROLE_KEY");
-    const admin = createClient(SUPABASE_URL, SERVICE);
 
     const { data: row } = await admin
       .from("enrollments")
@@ -83,6 +118,7 @@ export async function POST(req: NextRequest) {
         { status: 404 }
       );
     }
+
     const isRenewal = tx_ref.startsWith("renew-");
     if (
       (row as any).transaction_id === String(verified.id) ||

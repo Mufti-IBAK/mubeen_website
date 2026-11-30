@@ -231,7 +231,7 @@ export async function finalizePayment(
   // 2. Fetch the enrollment to get entity details and plan info
   const { data: enrollment, error: fetchErr } = await admin
     .from("enrollments")
-    .select("id, program_id, skill_id, type, status, payment_status, plan_id, amount, currency, subscription_type, expires_at, transaction_id")
+    .select("id, user_id, user_email, program_id, skill_id, type, status, payment_status, plan_id, amount, currency, subscription_type, expires_at, transaction_id")
     .eq("id", params.enrollmentId)
     .maybeSingle();
 
@@ -366,6 +366,66 @@ export async function finalizePayment(
     return { ok: false, error: updateErr.message };
   }
 
+  // 6. Sync payment_attempts table (mark winning attempt verified, supersede earlier initiated attempts)
+  try {
+    await admin
+      .from("payment_attempts")
+      .upsert(
+        {
+          enrollment_id: params.enrollmentId,
+          tx_ref: params.txRef,
+          amount: params.amount,
+          currency: paidCurrency,
+          status: "verified",
+          flw_transaction_id: params.transactionId,
+          flw_ref: params.flwRef,
+          verified_at: new Date().toISOString(),
+        },
+        { onConflict: "tx_ref" }
+      );
+
+    await admin
+      .from("payment_attempts")
+      .update({ status: "superseded" })
+      .eq("enrollment_id", params.enrollmentId)
+      .eq("status", "initiated")
+      .neq("tx_ref", params.txRef);
+  } catch (attemptErr) {
+    console.warn("Failed to sync payment_attempts:", attemptErr);
+  }
+
+  // 7. Auto-cancel any duplicate pending/unpaid enrollments for the same user + program/skill
+  if (!isRenewal && (enrollment.program_id || enrollment.skill_id)) {
+    try {
+      let dupQuery = admin
+        .from("enrollments")
+        .update({ status: "cancelled", updated_at: new Date().toISOString() })
+        .eq("status", "pending")
+        .eq("payment_status", "unpaid")
+        .neq("id", params.enrollmentId);
+
+      if (enrollment.program_id) {
+        dupQuery = dupQuery.eq("program_id", enrollment.program_id);
+      } else if (enrollment.skill_id) {
+        dupQuery = dupQuery.eq("skill_id", enrollment.skill_id);
+      }
+
+      if (enrollment.user_id) {
+        dupQuery = dupQuery.eq("user_id", enrollment.user_id);
+      } else if (enrollment.user_email) {
+        dupQuery = dupQuery.ilike("user_email", enrollment.user_email);
+      } else {
+        dupQuery = null as any;
+      }
+
+      if (dupQuery) {
+        await dupQuery;
+      }
+    } catch (dupErr) {
+      console.warn("Failed to supersede duplicate pending enrollments:", dupErr);
+    }
+  }
+
   await logPaymentEvent(admin, {
     enrollment_id: params.enrollmentId,
     event_type: isRenewal ? "renewed" : "activated",
@@ -380,4 +440,243 @@ export async function finalizePayment(
 
   revalidateCatalogPaths();
   return { ok: true, enrollment_id: params.enrollmentId };
+}
+
+/**
+ * Record an immutable checkout attempt so retrying "Pay Now" never orphans an earlier paid tx_ref.
+ */
+export async function recordPaymentAttempt(
+  admin: SupabaseClient,
+  params: {
+    enrollmentId: number;
+    txRef: string;
+    amount: number;
+    currency: string;
+  }
+): Promise<void> {
+  try {
+    await admin.from("payment_attempts").upsert(
+      {
+        enrollment_id: params.enrollmentId,
+        tx_ref: params.txRef,
+        amount: params.amount,
+        currency: (params.currency || "NGN").toUpperCase(),
+        status: "initiated",
+      },
+      { onConflict: "tx_ref", ignoreDuplicates: true }
+    );
+    await logPaymentEvent(admin, {
+      enrollment_id: params.enrollmentId,
+      event_type: "initiated",
+      tx_ref: params.txRef,
+      amount: params.amount,
+      currency: (params.currency || "NGN").toUpperCase(),
+      status: "initiated",
+    });
+  } catch (err) {
+    console.warn("Failed to record payment attempt:", err);
+  }
+}
+
+export async function verifyFlutterwaveByRef(
+  secretKey: string,
+  txRef: string
+): Promise<any | null> {
+  const res = await fetch(
+    `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(
+      txRef
+    )}`,
+    {
+      headers: { Authorization: `Bearer ${secretKey}` },
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) return null;
+  const json = await res.json().catch(() => null);
+  if (!json || json.status !== "success" || !json.data) return null;
+  return json.data;
+}
+
+export async function findFlutterwaveTransactionsByEmail(
+  secretKey: string,
+  email: string
+): Promise<any[]> {
+  const url = `https://api.flutterwave.com/v3/transactions?customer_email=${encodeURIComponent(
+    email
+  )}&status=successful&limit=15`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${secretKey}` },
+    cache: "no-store",
+  });
+  if (!res.ok) return [];
+  const json = await res.json().catch(() => ({}));
+  return Array.isArray(json.data) ? json.data : [];
+}
+
+export function candidateMatchesEnrollment(
+  candidate: any,
+  enrollmentId: number,
+  knownTxRefs?: Set<string>
+): boolean {
+  const ref = String(candidate?.tx_ref || "");
+  if (knownTxRefs && knownTxRefs.has(ref)) return true;
+
+  const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(ref);
+  if (m && Number(m[1]) === enrollmentId) return true;
+
+  const metaId =
+    candidate?.meta?.enrollment_id ?? candidate?.meta?.success_enroll_id;
+  if (metaId !== undefined && Number(metaId) === enrollmentId) return true;
+
+  return false;
+}
+
+export interface MultiAttemptVerifyResult {
+  ok: boolean;
+  alreadyPaid?: boolean;
+  verified?: boolean;
+  enrollmentId: number;
+  error?: string;
+  data?: any;
+  richMeta?: RichPaymentMeta;
+}
+
+/**
+ * Unified multi-attempt verification engine.
+ * Checks preferredTxRef, enrollments.tx_ref, ALL historical payment_attempts for this enrollment,
+ * and finally a strictly scoped email fallback before finalizing.
+ */
+export async function verifyEnrollmentWithFlutterwave(
+  admin: SupabaseClient,
+  secretKey: string,
+  enrollmentId: number,
+  preferredTxRef?: string | null
+): Promise<MultiAttemptVerifyResult> {
+  const { data: row } = await admin
+    .from("enrollments")
+    .select(
+      "id, program_id, skill_id, status, payment_status, user_email, tx_ref, transaction_id"
+    )
+    .eq("id", enrollmentId)
+    .maybeSingle();
+
+  if (!row) {
+    return { ok: false, enrollmentId, error: "not_found" };
+  }
+
+  const isRenewal = Boolean(preferredTxRef?.startsWith("renew-"));
+  if (
+    !isRenewal &&
+    (row.status === "paid" ||
+      row.status === "active" ||
+      row.payment_status === "paid")
+  ) {
+    return { ok: true, alreadyPaid: true, enrollmentId };
+  }
+
+  // Gather ALL candidate tx_refs (preferred, current enrollment.tx_ref, and every row in payment_attempts)
+  const { data: attempts } = await admin
+    .from("payment_attempts")
+    .select("tx_ref")
+    .eq("enrollment_id", enrollmentId)
+    .order("created_at", { ascending: false })
+    .limit(20);
+
+  const orderedRefs: string[] = [];
+  const seen = new Set<string>();
+  const addRef = (r?: string | null) => {
+    const clean = (r || "").trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      orderedRefs.push(clean);
+    }
+  };
+
+  addRef(preferredTxRef);
+  addRef(row.tx_ref);
+  for (const a of attempts || []) {
+    addRef(a.tx_ref);
+  }
+
+  let verifiedData: any = null;
+
+  // 1. Check every recorded tx_ref for this enrollment against Flutterwave
+  for (const ref of orderedRefs) {
+    const candidate = await verifyFlutterwaveByRef(secretKey, ref);
+    if (
+      candidate &&
+      candidate.status === "successful" &&
+      candidateMatchesEnrollment(candidate, enrollmentId, seen)
+    ) {
+      verifiedData = candidate;
+      break;
+    }
+  }
+
+  // 2. Scoped email fallback: match any successful transaction for this email belonging to this enrollmentId
+  if (!verifiedData && row.user_email) {
+    const candidates = await findFlutterwaveTransactionsByEmail(
+      secretKey,
+      row.user_email
+    );
+    for (const candidate of candidates) {
+      if (candidate?.status !== "successful" || !candidate?.id) continue;
+      if (!candidateMatchesEnrollment(candidate, enrollmentId, seen)) continue;
+
+      const { data: alreadyUsed } = await admin
+        .from("enrollments")
+        .select("id")
+        .eq("transaction_id", String(candidate.id))
+        .neq("id", enrollmentId)
+        .maybeSingle();
+      if (alreadyUsed) continue;
+
+      const verified = await verifyFlutterwaveTransactionById(
+        secretKey,
+        candidate.id
+      );
+      if (
+        verified &&
+        verified.status === "successful" &&
+        candidateMatchesEnrollment(verified, enrollmentId, seen)
+      ) {
+        verifiedData = verified;
+        break;
+      }
+    }
+  }
+
+  if (!verifiedData || verifiedData.status !== "successful") {
+    return { ok: false, enrollmentId, error: "payment_validation_failed" };
+  }
+
+  if (!verifiedData.id || !verifiedData.tx_ref) {
+    return { ok: false, enrollmentId, error: "incomplete_payment_data" };
+  }
+
+  const amount = Number(verifiedData.amount || 0);
+  const currency = String(verifiedData.currency || "NGN");
+  const richMeta = constructRichMeta(verifiedData);
+
+  const { ok: finalOk, error: finalErr } = await finalizePayment(admin, {
+    enrollmentId,
+    amount,
+    currency,
+    transactionId: String(verifiedData.id),
+    flwRef: verifiedData.flw_ref,
+    txRef: verifiedData.tx_ref,
+    richMeta,
+  });
+
+  if (!finalOk) {
+    return { ok: false, enrollmentId, error: finalErr || "update_failed" };
+  }
+
+  return {
+    ok: true,
+    verified: true,
+    enrollmentId,
+    data: verifiedData,
+    richMeta,
+  };
 }

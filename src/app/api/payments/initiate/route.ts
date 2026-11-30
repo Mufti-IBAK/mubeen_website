@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { recordPaymentAttempt } from "@/lib/payment-utils";
 
 function required(name: string, v: string | null) {
   if (!v) throw new Error(`Missing ${name}`);
@@ -248,36 +249,83 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const tx_ref_temp = `er-temp-${Date.now()}`;
-      const { data: inserted, error: insErr } = await admin
-        .from("enrollments")
-        .insert({
-          user_id,
-          user_name: full_name,
-          user_email: email,
-          type: kind,
-          program_id,
-          skill_id,
-          amount,
-          currency,
-          description,
-          status: "pending",
-          payment_status: "unpaid",
-          tx_ref: tx_ref_temp,
-        })
-        .select("id")
-        .single();
+      // Idempotent reuse: if this user already has a pending/unpaid enrollment for the same program or skill,
+      // reuse it instead of creating duplicate pending rows on mobile reloads / retries.
+      let reusedId: number | null = null;
+      if ((kind === "program" || kind === "skill") && resolvedEntityId) {
+        let reuseQuery = admin
+          .from("enrollments")
+          .select("id")
+          .eq("status", "pending")
+          .eq("payment_status", "unpaid")
+          .order("created_at", { ascending: false })
+          .limit(1);
 
-      if (insErr) {
-        return NextResponse.json(
-          { ok: false, error: insErr.message },
-          { status: 500 }
-        );
+        if (kind === "program") reuseQuery = reuseQuery.eq("program_id", resolvedEntityId);
+        else reuseQuery = reuseQuery.eq("skill_id", resolvedEntityId);
+
+        if (user_id) reuseQuery = reuseQuery.eq("user_id", user_id);
+        else reuseQuery = reuseQuery.ilike("user_email", email);
+
+        const { data: existingPending } = await reuseQuery.maybeSingle();
+        if (existingPending?.id) {
+          reusedId = Number(existingPending.id);
+          await admin
+            .from("enrollments")
+            .update({
+              user_name: full_name,
+              user_email: email,
+              amount,
+              currency,
+              description,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", reusedId)
+            .neq("payment_status", "paid");
+        }
       }
-      id = inserted!.id as number;
+
+      if (reusedId) {
+        id = reusedId;
+      } else {
+        const tx_ref_temp = `er-temp-${Date.now()}`;
+        const { data: inserted, error: insErr } = await admin
+          .from("enrollments")
+          .insert({
+            user_id,
+            user_name: full_name,
+            user_email: email,
+            type: kind,
+            program_id,
+            skill_id,
+            amount,
+            currency,
+            description,
+            status: "pending",
+            payment_status: "unpaid",
+            tx_ref: tx_ref_temp,
+          })
+          .select("id")
+          .single();
+
+        if (insErr) {
+          return NextResponse.json(
+            { ok: false, error: insErr.message },
+            { status: 500 }
+          );
+        }
+        id = inserted!.id as number;
+      }
     }
 
     const tx_ref = `${isRenewal ? "renew" : "er"}-${id}-${Date.now()}`;
+    // Always preserve this checkout attempt immutably in payment_attempts
+    await recordPaymentAttempt(admin, {
+      enrollmentId: id,
+      txRef: tx_ref,
+      amount,
+      currency,
+    });
     if (!isRenewal) {
       await admin.from("enrollments").update({ tx_ref }).eq("id", id);
     }
