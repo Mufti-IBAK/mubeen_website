@@ -82,12 +82,23 @@ export default function PaymentCheckoutActions({
   const clearStored = useCallback(() => {
     try {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem("mubeen_pending_payment");
     } catch {}
   }, []);
 
   const saveStored = useCallback((data: StoredTransfer) => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.setItem(
+        "mubeen_pending_payment",
+        JSON.stringify({
+          enrollmentId: data.enrollment_id,
+          txRef: data.tx_ref,
+          amount: data.transfer.amount,
+          currency: data.transfer.currency,
+          startedAt: Date.now(),
+        })
+      );
     } catch {}
   }, []);
 
@@ -477,7 +488,25 @@ export default function PaymentCheckoutActions({
       )}
 
       {/* Option 2: Standard Flutterwave Hosted Checkout (Card / USSD / International) */}
-      <form action="/api/payments/initiate" method="post">
+      <form
+        action="/api/payments/initiate"
+        method="post"
+        onSubmit={() => {
+          try {
+            if (enrollment_id) {
+              localStorage.setItem(
+                "mubeen_pending_payment",
+                JSON.stringify({
+                  enrollmentId: Number(enrollment_id),
+                  amount,
+                  currency,
+                  startedAt: Date.now(),
+                })
+              );
+            }
+          } catch {}
+        }}
+      >
         <input type="hidden" name="full_name" value={full_name} />
         <input type="hidden" name="email" value={email} />
         <input type="hidden" name="kind" value={kind} />

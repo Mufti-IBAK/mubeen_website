@@ -1,6 +1,99 @@
 import crypto from "crypto";
 import { SupabaseClient } from "@supabase/supabase-js";
+import { Resend } from "resend";
 import { revalidateCatalogPaths } from "@/lib/revalidate";
+
+function escapeEmailHtml(str: string): string {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+async function sendPaymentReceiptEmail(
+  admin: SupabaseClient,
+  params: {
+    enrollmentId: number;
+    userEmail?: string | null;
+    userName?: string | null;
+    programId?: number | null;
+    skillId?: number | null;
+    programTitle?: string | null;
+    amount: number;
+    currency: string;
+    txRef: string;
+    isRenewal: boolean;
+  }
+): Promise<void> {
+  try {
+    if (!process.env.RESEND_API_KEY || !params.userEmail) return;
+    const resend = new Resend(process.env.RESEND_API_KEY);
+    const from =
+      process.env.EMAIL_FROM || "Mubeen Academy <onboarding@resend.dev>";
+    const site = (
+      process.env.NEXT_PUBLIC_SITE_URL || "https://mubeen-website.vercel.app"
+    ).replace(/\/$/, "");
+
+    let title = params.programTitle || "";
+    if (!title && params.programId) {
+      const { data: p } = await admin
+        .from("programs")
+        .select("title")
+        .eq("id", params.programId)
+        .maybeSingle();
+      if (p?.title) title = p.title;
+    } else if (!title && params.skillId) {
+      const { data: s } = await admin
+        .from("skills")
+        .select("title")
+        .eq("id", params.skillId)
+        .maybeSingle();
+      if (s?.title) title = s.title;
+    }
+    if (!title) title = "Mubeen Academy Enrollment";
+
+    const safeName = escapeEmailHtml(params.userName || "Student");
+    const safeTitle = escapeEmailHtml(title);
+    const safeRef = escapeEmailHtml(params.txRef);
+    const formattedAmount = `${escapeEmailHtml(params.currency)} ${Number(
+      params.amount
+    ).toLocaleString()}`;
+
+    await resend.emails.send({
+      from,
+      to: [params.userEmail.trim().toLowerCase()],
+      subject: params.isRenewal
+        ? `Renewal Confirmed: ${title} — Mubeen Academy`
+        : `Payment Confirmed: ${title} — Mubeen Academy`,
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 560px; margin: 0 auto;">
+          <h2 style="color: #059669;">Payment Confirmed!</h2>
+          <p>Assalamu 'alaykum <strong>${safeName}</strong>,</p>
+          <p>We have received and verified your payment. Your enrollment is now <strong>Active</strong>.</p>
+          <div style="background: #f3f4f6; border-radius: 10px; padding: 16px; margin: 16px 0;">
+            <p style="margin: 4px 0;"><strong>Program:</strong> ${safeTitle}</p>
+            <p style="margin: 4px 0;"><strong>Amount Paid:</strong> ${formattedAmount}</p>
+            <p style="margin: 4px 0;"><strong>Reference:</strong> <code>${safeRef}</code></p>
+            <p style="margin: 4px 0;"><strong>Enrollment ID:</strong> #${params.enrollmentId}</p>
+          </div>
+          <p style="margin: 24px 0;">
+            <a href="${site}/dashboard/registrations" style="display: inline-block; background: #0284c7; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 8px;">
+              Open My Registrations &amp; Classroom
+            </a>
+          </p>
+          <p style="font-size: 13px; color: #6b7280;">
+            Need help? Reply to this email or contact <a href="mailto:mubeenacademy001@gmail.com">mubeenacademy001@gmail.com</a>.
+          </p>
+          <p>JazakAllah Khair,<br/>The Mubeen Academy Team</p>
+        </div>
+      `,
+    });
+  } catch (err) {
+    console.warn("Failed to send automatic payment receipt email:", err);
+  }
+}
 
 export interface RichPaymentMeta {
   bank_name: string;
@@ -231,7 +324,7 @@ export async function finalizePayment(
   // 2. Fetch the enrollment to get entity details and plan info
   const { data: enrollment, error: fetchErr } = await admin
     .from("enrollments")
-    .select("id, user_id, user_email, program_id, skill_id, type, status, payment_status, plan_id, amount, currency, subscription_type, expires_at, transaction_id")
+    .select("id, user_id, user_name, user_email, program_id, skill_id, program_title, type, status, payment_status, plan_id, amount, currency, subscription_type, expires_at, transaction_id")
     .eq("id", params.enrollmentId)
     .maybeSingle();
 
@@ -436,6 +529,20 @@ export async function finalizePayment(
     currency: paidCurrency,
     status: "paid",
     raw_meta: params.richMeta as unknown as Record<string, unknown>,
+  });
+
+  // 8. Automatically send confirmation receipt email to the student (never blocks activation)
+  await sendPaymentReceiptEmail(admin, {
+    enrollmentId: params.enrollmentId,
+    userEmail: enrollment.user_email,
+    userName: (enrollment as any).user_name,
+    programId: enrollment.program_id,
+    skillId: enrollment.skill_id,
+    programTitle: (enrollment as any).program_title,
+    amount: params.amount,
+    currency: paidCurrency,
+    txRef: params.txRef,
+    isRenewal,
   });
 
   revalidateCatalogPaths();

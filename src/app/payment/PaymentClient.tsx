@@ -63,6 +63,7 @@ export default function PaymentClient() {
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState("");
   const [lockedSe, setLockedSe] = useState<number | null>(null);
+  const [alreadyPaidId, setAlreadyPaidId] = useState<number | null>(null);
 
   useEffect(() => {
     const init = async () => {
@@ -98,6 +99,27 @@ export default function PaymentClient() {
           const seRow = res.ok ? await res.json().catch(() => null) : null;
           if (seRow) {
             const enrollment_id = Number(se);
+            if (
+              seRow.payment_status === "paid" ||
+              seRow.status === "active" ||
+              seRow.status === "paid"
+            ) {
+              setAlreadyPaidId(enrollment_id);
+              return;
+            }
+            // Quick live check in case the user just returned from their bank app
+            try {
+              const vRes = await fetch(
+                `/api/payments/verify?id=${encodeURIComponent(se)}`,
+                { cache: "no-store" }
+              );
+              const vJson = await vRes.json().catch(() => ({}));
+              if (vRes.ok && vJson?.ok) {
+                setAlreadyPaidId(enrollment_id);
+                return;
+              }
+            } catch {}
+
             setLockedSe(enrollment_id);
             setSelectedSeId(enrollment_id);
 
@@ -444,6 +466,28 @@ export default function PaymentClient() {
         {loading ? (
           <div className="card">
             <div className="card-body">Loading…</div>
+          </div>
+        ) : alreadyPaidId ? (
+          <div className="rounded-2xl border border-emerald-500/30 bg-[hsl(var(--card))] p-8 text-center shadow-lg space-y-4">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500">
+              <svg className="w-10 h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <h2 className="text-2xl font-extrabold text-[hsl(var(--foreground))]">
+              Payment Successful!
+            </h2>
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+              Your payment for Enrollment #{alreadyPaidId} has been confirmed and your account is now active. A confirmation receipt has been sent to your email.
+            </p>
+            <div className="pt-2">
+              <a
+                href="/dashboard/registrations"
+                className="btn-primary inline-block w-full py-3 font-semibold"
+              >
+                Go to My Registrations &amp; Classroom
+              </a>
+            </div>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
