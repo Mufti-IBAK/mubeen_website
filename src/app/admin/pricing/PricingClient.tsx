@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { useLiveSync } from "@/hooks/useLiveSync";
 import {
   isRecurringSubscription,
   normalizeSubscriptionType,
@@ -20,12 +22,13 @@ type PricingItem = {
 };
 
 export function PricingClient() {
+  const router = useRouter();
   const [items, setItems] = useState<PricingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
   const [message, setMessage] = useState("");
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     const [{ data: progs }, { data: skills }, { data: prices }] =
       await Promise.all([
@@ -107,11 +110,13 @@ export function PricingClient() {
 
     setItems(combined);
     setLoading(false);
-  };
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
+
+  useLiveSync(load);
 
   const savePrice = async (item: PricingItem) => {
     const key = `${item.entity_type}-${item.entity_id}`;
@@ -159,6 +164,7 @@ export function PricingClient() {
       if (!res.ok || !json.ok) throw new Error(json.error || "Failed");
 
       setMessage(`Saved pricing for ${item.title}`);
+      router.refresh();
       setTimeout(() => setMessage(""), 3500);
     } catch (e: any) {
       alert(`Error saving ${item.title}: ${e.message}`);

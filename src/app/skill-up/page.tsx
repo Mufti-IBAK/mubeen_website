@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { ProgramCard, Program } from "@/components/ProgramCard";
 import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
+import { pickPreferredPlan, type PricingPlanRow } from "@/lib/subscription-utils";
 import React from "react";
 
-export const revalidate = 60;
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Skill-Up Programs",
@@ -15,7 +16,6 @@ export const metadata: Metadata = {
 async function ProgramsPage(): Promise<React.JSX.Element> {
   let programs: (Program & { price_start?: string })[] = [];
   let fetchError = false;
-  // Define helper type directly or import, but here we just extend Program
 
   try {
     const { data, error } = await supabase
@@ -25,34 +25,32 @@ async function ProgramsPage(): Promise<React.JSX.Element> {
 
     if (error) throw error;
 
-    // Unified Pricing Check (pricing_plans)
+    // Unified Pricing Check (active pricing_plans only, multi-plan safe)
     const { data: plans } = await supabase
       .from("pricing_plans")
-      .select("entity_id, price, currency, subscription_type")
-      .eq("entity_type", "skill");
+      .select("id, entity_type, entity_id, price, currency, subscription_type, is_active")
+      .eq("entity_type", "skill")
+      .eq("is_active", true);
 
-    const plansMap: Record<number, number> = {};
-    const currencyMap: Record<number, string> = {};
-    const subMap: Record<number, string> = {};
-
-    if (plans) {
-      plans.forEach((p: any) => {
-        plansMap[p.entity_id] = p.price;
-        currencyMap[p.entity_id] = p.currency;
-        subMap[p.entity_id] = p.subscription_type;
-      });
+    const grouped: Record<number, PricingPlanRow[]> = {};
+    for (const p of ((plans as any[]) || []) as PricingPlanRow[]) {
+      if (Number(p.price || 0) <= 0) continue;
+      (grouped[p.entity_id] ||= []).push(p);
     }
 
     // Fetch live slot counts via server-only aggregate helper
     const liveStats = await getLiveCatalogStats();
 
-    programs = ((data || []) as any[]).map((s) => ({
-      ...s,
-      paid_count: liveStats.skillPaidCounts[s.id] || 0,
-      price_start: plansMap[s.id]
-        ? formatPriceTag(plansMap[s.id], currencyMap[s.id], subMap[s.id])
-        : undefined,
-    }));
+    programs = ((data || []) as any[]).map((s) => {
+      const picked = pickPreferredPlan(grouped[s.id] || []);
+      return {
+        ...s,
+        paid_count: liveStats.skillPaidCounts[s.id] || 0,
+        price_start: picked
+          ? formatPriceTag(picked.price, picked.currency, picked.subscription_type)
+          : undefined,
+      };
+    });
   } catch (error: any) {
     fetchError = true;
     // Log error server-side but don't crash

@@ -11,8 +11,9 @@ import { CoursesSlider } from "@/components/home/CoursesSlider";
 import { SkillsSlider } from "@/components/home/SkillsSlider";
 import { Program } from "@/components/ProgramCard";
 import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
+import { pickPreferredPlan, type PricingPlanRow } from "@/lib/subscription-utils";
 
-export const revalidate = 60;
+export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   // Fetch testimonials, quotes, programs, skills, unified pricing plans, and live slot counts concurrently
@@ -21,7 +22,7 @@ export default async function HomePage() {
     supabase.from('quotes').select('*'),
     supabase.from('programs').select('*').order('is_flagship', { ascending: false }),
     supabase.from('skills').select('*').order('is_flagship', { ascending: false }),
-    supabase.from('pricing_plans').select('entity_type, entity_id, price, currency, subscription_type'),
+    supabase.from('pricing_plans').select('id, entity_type, entity_id, price, currency, subscription_type, is_active').eq('is_active', true),
     getLiveCatalogStats(),
   ]);
 
@@ -35,49 +36,43 @@ export default async function HomePage() {
   const testimonials: Testimonial[] = ((testimonialsResult as any)?.data ?? []) as Testimonial[];
   const quotes: Quote[] = ((quotesResult as any)?.data ?? []) as Quote[];
 
-  // Build lowest starting price + payment period maps from unified pricing_plans
-  const allPlans = ((pricingResult as any)?.data ?? []) as Array<{
-    entity_type: string;
-    entity_id: number;
-    price: number;
-    currency: string;
-    subscription_type?: string | null;
-  }>;
-
-  const programPlanMap: Record<number, { price: number; currency: string; sub?: string | null }> = {};
-  const skillPlanMap: Record<number, { price: number; currency: string; sub?: string | null }> = {};
+  // Group active plans by entity and pick the primary display plan deterministically
+  const allPlans = ((pricingResult as any)?.data ?? []) as PricingPlanRow[];
+  const programPlansGrouped: Record<number, PricingPlanRow[]> = {};
+  const skillPlansGrouped: Record<number, PricingPlanRow[]> = {};
 
   for (const p of allPlans) {
-    const price = Number(p.price || 0);
-    if (price <= 0) continue;
+    if (Number(p.price || 0) <= 0) continue;
     if (p.entity_type === 'program') {
-      if (!programPlanMap[p.entity_id] || price < programPlanMap[p.entity_id].price) {
-        programPlanMap[p.entity_id] = { price, currency: p.currency || 'NGN', sub: p.subscription_type };
-      }
+      (programPlansGrouped[p.entity_id] ||= []).push(p);
     } else if (p.entity_type === 'skill') {
-      if (!skillPlanMap[p.entity_id] || price < skillPlanMap[p.entity_id].price) {
-        skillPlanMap[p.entity_id] = { price, currency: p.currency || 'NGN', sub: p.subscription_type };
-      }
+      (skillPlansGrouped[p.entity_id] ||= []).push(p);
     }
   }
 
   const rawPrograms = ((programsResult as any)?.data ?? []) as Program[];
-  const programs = rawPrograms.map(p => ({
-    ...p,
-    paid_count: liveStats.programPaidCounts[p.id] || 0,
-    price_start: programPlanMap[p.id]
-      ? formatPriceTag(programPlanMap[p.id].price, programPlanMap[p.id].currency, programPlanMap[p.id].sub)
-      : undefined
-  }));
+  const programs = rawPrograms.map(p => {
+    const picked = pickPreferredPlan(programPlansGrouped[p.id] || []);
+    return {
+      ...p,
+      paid_count: liveStats.programPaidCounts[p.id] || 0,
+      price_start: picked
+        ? formatPriceTag(picked.price, picked.currency, picked.subscription_type)
+        : undefined
+    };
+  });
 
   const rawSkills = ((skillsResult as any)?.data ?? []) as Program[];
-  const skills = rawSkills.map(p => ({
-    ...p,
-    paid_count: liveStats.skillPaidCounts[p.id] || 0,
-    price_start: skillPlanMap[p.id]
-      ? formatPriceTag(skillPlanMap[p.id].price, skillPlanMap[p.id].currency, skillPlanMap[p.id].sub)
-      : undefined
-  }));
+  const skills = rawSkills.map(p => {
+    const picked = pickPreferredPlan(skillPlansGrouped[p.id] || []);
+    return {
+      ...p,
+      paid_count: liveStats.skillPaidCounts[p.id] || 0,
+      price_start: picked
+        ? formatPriceTag(picked.price, picked.currency, picked.subscription_type)
+        : undefined
+    };
+  });
 
   const faqData = [
     {

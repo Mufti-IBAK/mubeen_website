@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { ProgramCard, Program } from "@/components/ProgramCard";
 import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
+import { pickPreferredPlan, type PricingPlanRow } from "@/lib/subscription-utils";
 import React from "react";
 
-export const revalidate = 60;
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Programs",
@@ -15,7 +16,6 @@ export const metadata: Metadata = {
 async function ProgramsPage(): Promise<React.JSX.Element> {
   let programs: (Program & { price_start?: string })[] = [];
   let fetchError = false;
-  // Define helper type directly or import, but here we just extend Program
 
   try {
     const { data, error } = await supabase
@@ -25,37 +25,32 @@ async function ProgramsPage(): Promise<React.JSX.Element> {
 
     if (error) throw error;
 
-    // Unified Pricing Check (pricing_plans)
+    // Unified Pricing Check (active pricing_plans only, multi-plan safe)
     const { data: plans } = await supabase
       .from("pricing_plans")
-      .select("entity_id, price, currency, subscription_type")
-      .eq("entity_type", "program");
+      .select("id, entity_type, entity_id, price, currency, subscription_type, is_active")
+      .eq("entity_type", "program")
+      .eq("is_active", true);
 
-    const plansMap: Record<number, number> = {};
-    const currencyMap: Record<number, string> = {};
-    const subMap: Record<number, string> = {};
-
-    if (plans) {
-      plans.forEach((p: any) => {
-        // Simplified logic: strict override or first found,
-        // since we enforced unique constraint
-        // but robustly handle potential dupes by taking latest or first
-        plansMap[p.entity_id] = p.price;
-        currencyMap[p.entity_id] = p.currency;
-        subMap[p.entity_id] = p.subscription_type;
-      });
+    const grouped: Record<number, PricingPlanRow[]> = {};
+    for (const p of ((plans as any[]) || []) as PricingPlanRow[]) {
+      if (Number(p.price || 0) <= 0) continue;
+      (grouped[p.entity_id] ||= []).push(p);
     }
 
     // Fetch live slot counts via server-only aggregate helper (bypasses anon RLS without exposing PII)
     const liveStats = await getLiveCatalogStats();
 
-    programs = ((data || []) as Program[]).map((p) => ({
-      ...p,
-      paid_count: liveStats.programPaidCounts[p.id] || 0,
-      price_start: plansMap[p.id]
-        ? formatPriceTag(plansMap[p.id], currencyMap[p.id], subMap[p.id])
-        : undefined,
-    }));
+    programs = ((data || []) as Program[]).map((p) => {
+      const picked = pickPreferredPlan(grouped[p.id] || []);
+      return {
+        ...p,
+        paid_count: liveStats.programPaidCounts[p.id] || 0,
+        price_start: picked
+          ? formatPriceTag(picked.price, picked.currency, picked.subscription_type)
+          : undefined,
+      };
+    });
   } catch (error: any) {
     fetchError = true;
     // Log error server-side but don't crash

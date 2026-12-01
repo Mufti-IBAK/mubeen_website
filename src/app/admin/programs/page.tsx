@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { useLiveSync } from "@/hooks/useLiveSync";
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { gsap } from "gsap";
 
 type Program = {
@@ -16,21 +18,25 @@ type Program = {
 };
 
 export default function AdminProgramsListPage() {
+  const router = useRouter();
   const [items, setItems] = useState<Program[]>([]);
   const [loading, setLoading] = useState(true);
   const gridRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const load = async () => {
-      const { data } = await supabase
-        .from("programs")
-        .select("id, title, slug, is_flagship, image_url, description")
-        .order("id", { ascending: false });
-      setItems((data as Program[]) || []);
-      setLoading(false);
-    };
-    load();
+  const load = useCallback(async () => {
+    const { data } = await supabase
+      .from("programs")
+      .select("id, title, slug, is_flagship, image_url, description")
+      .order("id", { ascending: false });
+    setItems((data as Program[]) || []);
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useLiveSync(load);
 
   useEffect(() => {
     const ctx = gsap.context(() => {
@@ -57,6 +63,7 @@ export default function AdminProgramsListPage() {
         return;
       }
       setItems((prev) => prev.filter((i) => i.id !== id));
+      router.refresh();
     } catch (e) {
       console.error(e);
       alert('Delete failed');
