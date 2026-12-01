@@ -8,6 +8,10 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/use-toast";
 import { ensureAbsoluteUrl } from "@/lib/utils";
 import { useLiveSync } from "@/hooks/useLiveSync";
+import {
+  formatPeriodLabel,
+  isRecurringSubscription,
+} from "@/lib/subscription-utils";
 
 type Enrollment = {
   id: number;
@@ -354,12 +358,42 @@ export default function DashboardRegistrationsPage() {
                         <p className="text-[hsl(var(--muted-foreground))]">
                           {new Date(r.created_at).toLocaleString()}
                         </p>
-                        {r.expires_at && (
-                          <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full inline-block">
-                            Expires:{" "}
-                            {new Date(r.expires_at).toLocaleDateString()}
-                          </p>
-                        )}
+                        {(r.payment_status === "paid" ||
+                          r.status === "paid" ||
+                          r.status === "active") &&
+                          (!isRecurringSubscription(r.subscription_type) ? (
+                            <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-full inline-block">
+                              Paid in Full (One-Time)
+                            </p>
+                          ) : r.expires_at ? (
+                            (() => {
+                              const expMs = new Date(r.expires_at).getTime();
+                              const nowMs = Date.now();
+                              const daysLeft = Math.ceil(
+                                (expMs - nowMs) / (1000 * 60 * 60 * 24)
+                              );
+                              if (daysLeft <= 0) {
+                                return (
+                                  <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 bg-rose-500/15 px-2.5 py-0.5 rounded-full inline-block">
+                                    Expired ({new Date(r.expires_at).toLocaleDateString()}) — Renew Now
+                                  </p>
+                                );
+                              }
+                              if (daysLeft <= 5) {
+                                return (
+                                  <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2.5 py-0.5 rounded-full inline-block">
+                                    Expiring Soon ({new Date(r.expires_at).toLocaleDateString()})
+                                  </p>
+                                );
+                              }
+                              return (
+                                <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300 bg-sky-500/15 px-2.5 py-0.5 rounded-full inline-block">
+                                  Active ({formatPeriodLabel(r.subscription_type)}) until{" "}
+                                  {new Date(r.expires_at).toLocaleDateString()}
+                                </p>
+                              );
+                            })()
+                          ) : null)}
                       </div>
 
                       {/* Actions */}
@@ -391,12 +425,11 @@ export default function DashboardRegistrationsPage() {
                               </a>
                             </>
                           )}
-                        {/* Renew Button (for non-one-time, paid subscriptions) */}
+                        {/* Renew Button (for recurring paid subscriptions only) */}
                         {(r.payment_status === "paid" ||
                           r.status === "paid" ||
                           r.status === "active") &&
-                          r.subscription_type &&
-                          r.subscription_type !== "once" && (
+                          isRecurringSubscription(r.subscription_type) && (
                             <Link
                               href={`/dashboard/renew/${r.id}`}
                               className="btn-outline flex-1 text-center py-2"

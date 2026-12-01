@@ -3,6 +3,10 @@ import { createClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { logPaymentEvent } from "@/lib/payment-utils";
+import {
+  normalizeSubscriptionType,
+  resolveAuthoritativePlan,
+} from "@/lib/subscription-utils";
 
 function required(name: string, v: string | null | undefined): string {
   if (!v) throw new Error(`Missing ${name}`);
@@ -62,6 +66,7 @@ async function resolveAuthUser(req: NextRequest, url: string, anon: string) {
 export async function GET(req: NextRequest) {
   try {
     const enrollmentId = Number(req.nextUrl.searchParams.get("enrollment_id") || 0);
+    const isRenewal = req.nextUrl.searchParams.get("is_renewal") === "true";
     if (!enrollmentId || Number.isNaN(enrollmentId)) {
       return NextResponse.json({ ok: false, error: "invalid_enrollment_id" }, { status: 400 });
     }
@@ -84,7 +89,7 @@ export async function GET(req: NextRequest) {
     if (enrollment.user_id && user_id && enrollment.user_id !== user_id) {
       return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
     }
-    if (enrollment.payment_status === "paid" || enrollment.status === "active") {
+    if (!isRenewal && (enrollment.payment_status === "paid" || enrollment.status === "active")) {
       return NextResponse.json({ ok: true, already_paid: true, enrollment_id: enrollmentId });
     }
 
@@ -161,32 +166,29 @@ export async function POST(req: NextRequest) {
     const skill_id = body.skill_id ? Number(body.skill_id) : null;
     const description = body.description ? String(body.description) : null;
     const incomingId = body.enrollment_id ? Number(body.enrollment_id) : null;
+    const isRenewal = Boolean(body.is_renewal);
+    const requestedPlanId = body.plan_id ? Number(body.plan_id) : null;
+    const requestedSubType = body.subscription_type
+      ? normalizeSubscriptionType(String(body.subscription_type))
+      : null;
+    let resolvedPlanId: number | null = requestedPlanId;
+    let resolvedSubType: string | null = requestedSubType;
     const resolvedEntityId = kind === "program" ? program_id : kind === "skill" ? skill_id : null;
 
-    // Authoritative server-side price lookup
+    // Authoritative server-side price lookup (safe for dual recurring + one-time plans)
     if ((kind === "program" || kind === "skill") && resolvedEntityId) {
-      const { data: plan } = await admin
-        .from("pricing_plans")
-        .select("price, currency")
-        .eq("entity_type", kind)
-        .eq("entity_id", resolvedEntityId)
-        .maybeSingle();
+      const plan = await resolveAuthoritativePlan(admin, {
+        entityType: kind,
+        entityId: resolvedEntityId,
+        planId: requestedPlanId,
+        subscriptionType: requestedSubType,
+      });
 
-      if (plan && Number(plan.price) > 0) {
-        amount = Number(plan.price);
-        currency = String(plan.currency || "NGN").toUpperCase();
-      } else if (kind === "program") {
-        const { data: legacy } = await admin
-          .from("program_plans")
-          .select("price, currency")
-          .eq("program_id", resolvedEntityId)
-          .eq("plan_type", "individual")
-          .is("family_size", null)
-          .maybeSingle();
-        if (legacy && Number((legacy as any).price) > 0) {
-          amount = Number((legacy as any).price);
-          currency = String((legacy as any).currency || "NGN").toUpperCase();
-        }
+      if (plan && plan.price > 0) {
+        amount = plan.price;
+        currency = plan.currency;
+        resolvedPlanId = plan.id;
+        resolvedSubType = plan.subscription_type;
       }
     }
 
@@ -213,7 +215,7 @@ export async function POST(req: NextRequest) {
       if (!existing) {
         return NextResponse.json({ ok: false, error: "enrollment_not_found" }, { status: 404 });
       }
-      if (existing.payment_status === "paid" || existing.status === "active") {
+      if (!isRenewal && (existing.payment_status === "paid" || existing.status === "active")) {
         return NextResponse.json({ ok: true, already_paid: true, enrollment_id: incomingId });
       }
       if (existing.user_id && user_id && existing.user_id !== user_id) {
@@ -221,6 +223,16 @@ export async function POST(req: NextRequest) {
       }
       if ((!Number.isFinite(amount) || amount <= 0) && Number(existing.amount) > 0) {
         amount = Number(existing.amount);
+      }
+      if (!isRenewal && (resolvedPlanId || resolvedSubType)) {
+        const upd: Record<string, unknown> = { amount, currency };
+        if (resolvedPlanId) upd.plan_id = resolvedPlanId;
+        if (resolvedSubType) upd.subscription_type = resolvedSubType;
+        await admin
+          .from("enrollments")
+          .update(upd)
+          .eq("id", incomingId)
+          .neq("payment_status", "paid");
       }
       enrollmentId = incomingId;
     } else {
@@ -314,7 +326,10 @@ export async function POST(req: NextRequest) {
 
     // Generate a fresh Flutterwave virtual bank account via Bank Transfer Charge API
     // Omit `duration` so Flutterwave uses its built-in default 1-hour dynamic expiry
-    const tx_ref = `er-${enrollmentId}-${Date.now()}`;
+    const isOneTimeUpgrade = isRenewal && resolvedSubType === "one-time";
+    const tx_ref = `${
+      isOneTimeUpgrade ? "renew-onetime" : isRenewal ? "renew" : "er"
+    }-${enrollmentId}-${Date.now()}`;
     const flwPayload = {
       tx_ref,
       amount,

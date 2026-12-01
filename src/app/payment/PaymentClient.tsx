@@ -2,6 +2,12 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import {
+  formatPeriodLabel,
+  isRecurringSubscription,
+  normalizeSubscriptionType,
+  pickPreferredPlan,
+} from "@/lib/subscription-utils";
 
 type Program = { id: number; title: string };
 type Skill = { id: number; title: string };
@@ -64,6 +70,7 @@ export default function PaymentClient() {
   const [message, setMessage] = useState("");
   const [lockedSe, setLockedSe] = useState<number | null>(null);
   const [alreadyPaidId, setAlreadyPaidId] = useState<number | null>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
 
   useEffect(() => {
     const init = async () => {
@@ -90,6 +97,8 @@ export default function PaymentClient() {
         const preSkill = params.get("skill") || params.get("skill_id");
         const se = params.get("se") || params.get("enrollment_id");
 
+        let lockedProgramId: number | null = null;
+        let lockedSkillId: number | null = null;
         if (se) {
           // Securely fetch enrollment and lock fields
           const res = await fetch(
@@ -122,36 +131,32 @@ export default function PaymentClient() {
 
             setLockedSe(enrollment_id);
             setSelectedSeId(enrollment_id);
+            if (seRow.program_id) lockedProgramId = Number(seRow.program_id);
+            if (seRow.skill_id) lockedSkillId = Number(seRow.skill_id);
+            if (seRow.plan_id) setSelectedPlanId(Number(seRow.plan_id));
 
-            // Derive amount from individual plan
+            // Derive amount from authoritative pricing_plans (multi-plan safe)
             let amount = seRow.amount as number | null;
             let currency = seRow.currency as string | null;
 
-            // Logic for auto-calculating price if missing
             if (!amount || Number(amount) === 0) {
-              if (!amount || Number(amount) === 0) {
-                if (seRow.program_id) {
-                  const { data: plan } = await supabase
-                    .from("pricing_plans")
-                    .select("price,currency,subscription_type")
-                    .eq("entity_type", "program")
-                    .eq("entity_id", seRow.program_id)
-                    .maybeSingle();
-                  if (plan) {
-                    amount = Number((plan as any).price || 0);
-                    currency = (plan as any).currency || "NGN";
-                  }
-                } else if (seRow.skill_id) {
-                  const { data: plan } = await supabase
-                    .from("pricing_plans")
-                    .select("price,currency,subscription_type")
-                    .eq("entity_type", "skill")
-                    .eq("entity_id", seRow.skill_id)
-                    .maybeSingle();
-                  if (plan) {
-                    amount = Number((plan as any).price || 0);
-                    currency = (plan as any).currency || "NGN";
-                  }
+              const eType = seRow.program_id ? "program" : seRow.skill_id ? "skill" : null;
+              const eId = seRow.program_id || seRow.skill_id;
+              if (eType && eId) {
+                const { data: planRows } = await supabase
+                  .from("pricing_plans")
+                  .select("id, entity_type, entity_id, price, currency, subscription_type, is_active")
+                  .eq("entity_type", eType)
+                  .eq("entity_id", eId)
+                  .order("id", { ascending: true });
+                const picked = pickPreferredPlan((planRows as any[]) || [], {
+                  planId: seRow.plan_id,
+                  subscriptionType: seRow.subscription_type,
+                });
+                if (picked) {
+                  amount = Number(picked.price || 0);
+                  currency = picked.currency || "NGN";
+                  setSelectedPlanId(picked.id);
                 }
               }
             }
@@ -237,42 +242,47 @@ export default function PaymentClient() {
         // "Please select the exact program entry you registered for" implies pending.
 
         const allProgramIds = new Set(
-          [...pendingProgramIds, Number(preProgram)].filter((n) => n)
+          [...pendingProgramIds, Number(preProgram), lockedProgramId].filter((n): n is number => Boolean(n))
         );
         const allSkillIds = new Set(
-          [...pendingSkillIds, Number(preSkill)].filter((n) => n)
+          [...pendingSkillIds, Number(preSkill), lockedSkillId].filter((n): n is number => Boolean(n))
         );
 
         if (allProgramIds.size > 0 || allSkillIds.size > 0) {
-          // Fetch unified plans
-          const ids = [
-            ...Array.from(allProgramIds),
-            ...Array.from(allSkillIds),
-          ];
-          // Ideally we filter by type too but fetching all relevant is fine or split query
-          // Let's split for precision
-          const { data: pPlans } = await supabase
-            .from("pricing_plans")
-            .select("*")
-            .eq("entity_type", "program")
-            .in("entity_id", Array.from(allProgramIds));
-          const { data: sPlans } = await supabase
-            .from("pricing_plans")
-            .select("*")
-            .eq("entity_type", "skill")
-            .in("entity_id", Array.from(allSkillIds));
+          const { data: pPlans } = allProgramIds.size > 0
+            ? await supabase
+                .from("pricing_plans")
+                .select("*")
+                .eq("entity_type", "program")
+                .in("entity_id", Array.from(allProgramIds))
+                .order("id", { ascending: true })
+            : { data: [] };
+          const { data: sPlans } = allSkillIds.size > 0
+            ? await supabase
+                .from("pricing_plans")
+                .select("*")
+                .eq("entity_type", "skill")
+                .in("entity_id", Array.from(allSkillIds))
+                .order("id", { ascending: true })
+            : { data: [] };
 
           const combined: Plan[] = [
-            ...(pPlans || []).map((r: any) => ({
-              ...r,
-              price: Number(r.price),
-              currency: r.currency || "NGN",
-            })),
-            ...(sPlans || []).map((r: any) => ({
-              ...r,
-              price: Number(r.price),
-              currency: r.currency || "NGN",
-            })),
+            ...(pPlans || [])
+              .filter((r: any) => r.is_active !== false && Number(r.price) > 0)
+              .map((r: any) => ({
+                ...r,
+                price: Number(r.price),
+                currency: r.currency || "NGN",
+                subscription_type: normalizeSubscriptionType(r.subscription_type),
+              })),
+            ...(sPlans || [])
+              .filter((r: any) => r.is_active !== false && Number(r.price) > 0)
+              .map((r: any) => ({
+                ...r,
+                price: Number(r.price),
+                currency: r.currency || "NGN",
+                subscription_type: normalizeSubscriptionType(r.subscription_type),
+              })),
           ];
           setPlans(combined);
         }
@@ -311,36 +321,36 @@ export default function PaymentClient() {
   // Determine selected plan default - removed family logic
   // const availableChoices... removed as no longer relevant for simple pricing model
 
-  const selectedPlan = useMemo(() => {
+  const availablePlansForSelection = useMemo(() => {
     if (form.kind === "program" && form.program_id) {
-      return (
-        plans.find(
-          (p) => p.entity_type === "program" && p.entity_id === form.program_id
-        ) || null
+      return plans.filter(
+        (p) => p.entity_type === "program" && p.entity_id === form.program_id
       );
     }
     if (form.kind === "skill" && form.skill_id) {
-      return (
-        plans.find(
-          (p) => p.entity_type === "skill" && p.entity_id === form.skill_id
-        ) || null
+      return plans.filter(
+        (p) => p.entity_type === "skill" && p.entity_id === form.skill_id
       );
     }
-    return null;
+    return [];
   }, [plans, form.kind, form.program_id, form.skill_id]);
 
-  // Sync amount
+  const selectedPlan = useMemo(() => {
+    if (availablePlansForSelection.length === 0) return null;
+    if (selectedPlanId) {
+      const exact = availablePlansForSelection.find((p) => p.id === selectedPlanId);
+      if (exact) return exact;
+    }
+    return pickPreferredPlan(availablePlansForSelection) as Plan | null;
+  }, [availablePlansForSelection, selectedPlanId]);
+
+  // Sync amount & selectedPlanId whenever selection or chosen plan changes
   useEffect(() => {
-    if (lockedSe) return;
     if (selectedPlan) {
-      if (form.kind === "program") {
-        // Default logic for programs
-        setForm((f) => ({
-          ...f,
-          amount: String(selectedPlan.price),
-          currency: selectedPlan.currency,
-        }));
-      } else if (form.kind === "skill") {
+      if (selectedPlanId !== selectedPlan.id) {
+        setSelectedPlanId(selectedPlan.id);
+      }
+      if (form.kind === "program" || form.kind === "skill") {
         setForm((f) => ({
           ...f,
           amount: String(selectedPlan.price),
@@ -348,7 +358,7 @@ export default function PaymentClient() {
         }));
       }
     }
-  }, [form.kind, selectedPlan, lockedSe]);
+  }, [form.kind, selectedPlan, selectedPlanId]);
 
   const onSelectionChange = (value: string) => {
     if (value === "donation") {
@@ -434,6 +444,10 @@ export default function PaymentClient() {
       formData.set("currency", form.currency);
       if (form.program_id) formData.set("program_id", String(form.program_id));
       if (form.skill_id) formData.set("skill_id", String(form.skill_id));
+      if (selectedPlan?.id) formData.set("plan_id", String(selectedPlan.id));
+      if (selectedPlan?.subscription_type) {
+        formData.set("subscription_type", selectedPlan.subscription_type);
+      }
       if (form.kind === "other" && form.description)
         formData.set("description", form.description);
       if (effectiveSe) formData.set("se", effectiveSe);
@@ -586,7 +600,46 @@ export default function PaymentClient() {
                 />
               </div>
             )}
-            {/* Category selection removed in unified model */}
+            {/* Dual Plan Picker when program/skill supports both Recurring + One-Time */}
+            {availablePlansForSelection.length > 1 && (
+              <div className="space-y-2">
+                <label className="block text-sm font-medium">
+                  Choose Payment Option
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {availablePlansForSelection.map((plan) => {
+                    const isSelected = selectedPlan?.id === plan.id;
+                    const isRecurring = isRecurringSubscription(
+                      plan.subscription_type
+                    );
+                    return (
+                      <button
+                        key={plan.id}
+                        type="button"
+                        onClick={() => setSelectedPlanId(plan.id)}
+                        className={`text-left rounded-xl border-2 p-4 transition-all ${
+                          isSelected
+                            ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]/5"
+                            : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))]/40"
+                        }`}
+                      >
+                        <div className="text-xs font-semibold uppercase tracking-wider text-[hsl(var(--primary))]">
+                          {formatPeriodLabel(plan.subscription_type)}
+                        </div>
+                        <div className="text-lg font-extrabold mt-1">
+                          {plan.currency} {plan.price.toLocaleString()}
+                        </div>
+                        <div className="text-xs text-[hsl(var(--muted-foreground))] mt-1">
+                          {isRecurring
+                            ? `Billed ${plan.subscription_type} (from program start date)`
+                            : "Pay once in full — no renewals needed"}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div>
               <label htmlFor="amount" className="block text-sm font-medium">

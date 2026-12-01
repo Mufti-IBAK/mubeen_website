@@ -20,6 +20,10 @@ export async function POST(req: NextRequest) {
       currency: String(body.currency || "NGN"),
       program_id: body.program_id ? Number(body.program_id) : undefined,
       skill_id: body.skill_id ? Number(body.skill_id) : undefined,
+      plan_id: body.plan_id ? Number(body.plan_id) : undefined,
+      subscription_type: body.subscription_type
+        ? String(body.subscription_type)
+        : undefined,
       description: body.description ? String(body.description) : undefined,
       enrollment_id:
         body.enrollment_id || body.se

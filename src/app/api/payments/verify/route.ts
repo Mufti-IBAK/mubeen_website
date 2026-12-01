@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
         enrollmentId = Number(attempt.enrollment_id);
       } else {
         // 2. Fallback to standard tx_ref format
-        const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(tx_ref);
+        const m = /^(?:se|er|draft|renew-onetime|renew)-(\d+)(?:-|$)/.exec(tx_ref);
         if (m) enrollmentId = Number(m[1]);
       }
     }

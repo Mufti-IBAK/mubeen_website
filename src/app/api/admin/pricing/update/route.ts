@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { cookies } from "next/headers";
+import { requireAdmin } from "@/lib/admin-auth";
 import { revalidateCatalogPaths } from "@/lib/revalidate";
+import {
+  isRecurringSubscription,
+  normalizeSubscriptionType,
+} from "@/lib/subscription-utils";
 
 function env(name: string, fallback?: string) {
   const v = process.env[name] ?? fallback;
@@ -9,109 +13,101 @@ function env(name: string, fallback?: string) {
   return v as string;
 }
 
-async function readAccessToken(req: NextRequest) {
-  const header =
-    req.headers.get("authorization") || req.headers.get("Authorization");
-  if (header && header.toLowerCase().startsWith("bearer "))
-    return header.slice(7);
-  const store = await cookies();
-  return store.get("sb-access-token")?.value || store.get("sb:token")?.value;
-}
-
-async function isAdminFromRequest(req: NextRequest) {
-  const accessToken = await readAccessToken(req);
-  if (!accessToken) return false;
-  const url = env("NEXT_PUBLIC_SUPABASE_URL");
-  const anon = env(
-    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
-    process.env.SUPABASE_ANON_KEY
-  );
-  const ures = await fetch(`${url}/auth/v1/user`, {
-    headers: { apikey: anon, Authorization: `Bearer ${accessToken}` },
-    cache: "no-store",
-  });
-  if (!ures.ok) return false;
-  const user = await ures.json();
-  // try RLS first
-  const profR = await fetch(
-    `${url}/rest/v1/profiles?id=eq.${user.id}&select=role`,
-    {
-      headers: { apikey: anon, Authorization: `Bearer ${accessToken}` },
-      cache: "no-store",
-    }
-  );
-  if (profR.ok) {
-    const prof = await profR.json();
-    if (prof?.[0]?.role === "admin" || prof?.[0]?.role === "super_admin")
-      return true;
-  }
-  // fallback to service role check if needed or just rely on RLS if configured
-  const service =
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
-  if (service) {
-    const profS = await fetch(
-      `${url}/rest/v1/profiles?id=eq.${user.id}&select=role`,
-      {
-        headers: {
-          apikey: service as string,
-          Authorization: `Bearer ${service}`,
-        },
-        cache: "no-store",
-      }
-    );
-    if (profS.ok) {
-      const prof = await profS.json();
-      if (prof?.[0]?.role === "admin" || prof?.[0]?.role === "super_admin")
-        return true;
-    }
-  }
-  return false;
-}
-
 export async function POST(req: NextRequest) {
   try {
-    const isAdmin = await isAdminFromRequest(req);
-    if (!isAdmin) {
+    const adminUser = await requireAdmin(req);
+    if (!adminUser) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const serviceKey =
       process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
-    if (!serviceKey)
+    if (!serviceKey) {
       return NextResponse.json(
         { ok: false, error: "Service role key not configured" },
         { status: 500 }
       );
+    }
     const supabaseAdmin = createClient(
       env("NEXT_PUBLIC_SUPABASE_URL"),
-      serviceKey as string
+      serviceKey
     );
 
     const body = await req.json();
-    const { entity_type, entity_id, price, currency, subscription_type } = body;
+    const entity_type = body?.entity_type as "program" | "skill";
+    const entity_id = Number(body?.entity_id);
+    const price = Number(body?.price);
+    const currency = String(body?.currency || "NGN").toUpperCase();
+    const subscription_type = normalizeSubscriptionType(
+      body?.subscription_type || "monthly"
+    );
+    const enable_one_time = Boolean(body?.enable_one_time);
+    const one_time_price = Number(body?.one_time_price || 0);
 
-    if (!entity_type || !entity_id || price === undefined) {
+    if (
+      !["program", "skill"].includes(entity_type) ||
+      !entity_id ||
+      Number.isNaN(entity_id) ||
+      !Number.isFinite(price) ||
+      price < 0
+    ) {
       return NextResponse.json(
-        { error: "Missing required fields" },
+        { error: "Missing or invalid required fields" },
         { status: 400 }
       );
     }
 
-    // Upsert into pricing_plans
-    const { error } = await supabaseAdmin.from("pricing_plans").upsert(
-      {
-        entity_type,
-        entity_id,
-        price,
-        currency: currency || "NGN",
-        subscription_type: subscription_type || "monthly",
-      },
-      {
-        onConflict: "entity_type, entity_id, subscription_type, currency",
-      }
-    );
+    // 1. Deactivate all existing plans for this entity first so stale periods/currencies don't linger
+    await supabaseAdmin
+      .from("pricing_plans")
+      .update({ is_active: false })
+      .eq("entity_type", entity_type)
+      .eq("entity_id", entity_id);
 
-    if (error) throw error;
+    // 2. Upsert primary plan as active
+    const { error: primaryErr } = await supabaseAdmin
+      .from("pricing_plans")
+      .upsert(
+        {
+          entity_type,
+          entity_id,
+          price,
+          currency,
+          subscription_type,
+          is_active: true,
+        },
+        {
+          onConflict: "entity_type, entity_id, subscription_type, currency",
+        }
+      );
+
+    if (primaryErr) throw primaryErr;
+
+    // 3. If primary is recurring and optional one-time full payment is enabled, upsert the one-time plan too
+    if (
+      isRecurringSubscription(subscription_type) &&
+      enable_one_time &&
+      Number.isFinite(one_time_price) &&
+      one_time_price > 0
+    ) {
+      const { error: oneTimeErr } = await supabaseAdmin
+        .from("pricing_plans")
+        .upsert(
+          {
+            entity_type,
+            entity_id,
+            price: one_time_price,
+            currency,
+            subscription_type: "one-time",
+            is_active: true,
+          },
+          {
+            onConflict: "entity_type, entity_id, subscription_type, currency",
+          }
+        );
+
+      if (oneTimeErr) throw oneTimeErr;
+    }
 
     revalidateCatalogPaths();
     return NextResponse.json({ ok: true });

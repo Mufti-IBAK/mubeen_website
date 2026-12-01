@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { resolveAuthoritativePlan } from '@/lib/subscription-utils';
 
 function getBearer(req: NextRequest) {
   const h = req.headers.get('authorization') || req.headers.get('Authorization');
@@ -86,29 +87,22 @@ export async function POST(req: NextRequest) {
       },
     };
 
-    // Unified Pricing Check (pricing_plans)
+    // Unified Pricing Check (pricing_plans — safe for dual recurring + one-time plans)
     if ((type === 'program' && program_id) || (type === 'skill' && skill_id)) {
       const eid = (type === 'program' ? program_id : skill_id) as number;
-      
-      let q = admin
-        .from('pricing_plans')
-        .select('price, currency, subscription_type')
-        .eq('entity_type', type)
-        .eq('entity_id', eid);
-      
-      if (requested_sub_type) {
-        q = q.eq('subscription_type', requested_sub_type);
-      }
-      
-      const { data: plan } = await q.maybeSingle();
+      const requestedPlanId = body?.plan_id ? Number(body.plan_id) : null;
+      const plan = await resolveAuthoritativePlan(admin, {
+        entityType: type,
+        entityId: eid,
+        planId: requestedPlanId,
+        subscriptionType: requested_sub_type,
+      });
 
-      if (plan) {
-        const basePrice = Number((plan as any).price ?? 0);
-        if (basePrice > 0) {
-          payload.amount = basePrice;
-          payload.currency = (plan as any).currency || 'NGN';
-          payload.subscription_type = (plan as any).subscription_type || 'monthly';
-        }
+      if (plan && plan.price > 0) {
+        payload.amount = plan.price;
+        payload.currency = plan.currency || 'NGN';
+        payload.subscription_type = plan.subscription_type || 'monthly';
+        payload.plan_id = plan.id;
       }
     }
 

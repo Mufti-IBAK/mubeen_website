@@ -1,6 +1,7 @@
 import React from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { verifySummaryToken } from '@/lib/payment-utils';
+import { formatPeriodLabel, pickPreferredPlan } from '@/lib/subscription-utils';
 import PaymentCheckoutActions from '@/components/payment/PaymentCheckoutActions';
 
 export default async function PaymentSummary({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
@@ -22,44 +23,45 @@ export default async function PaymentSummary({ searchParams }: { searchParams: P
   let currency = data.currency || 'NGN';
   const program_id = data.program_id ? Number(data.program_id) : undefined;
   const skill_id = data.skill_id ? Number(data.skill_id) : undefined;
+  let plan_id = data.plan_id ? Number(data.plan_id) : undefined;
+  let subscription_type = data.subscription_type ? String(data.subscription_type) : undefined;
   const description = data.description || '';
   const enrollment_id = data.enrollment_id || data.se ? String(data.enrollment_id || data.se) : '';
 
-  // For program/skill payments, fetch authoritative price from pricing_plans (fallback to program_plans)
-  if (program_id) {
-    const { data: unifiedPlan } = await supabase
+  // For program/skill payments, fetch authoritative price from pricing_plans (multi-plan safe)
+  if (program_id || skill_id) {
+    const entityType = program_id ? 'program' : 'skill';
+    const entityId = (program_id || skill_id)!;
+    const { data: planRows } = await supabase
       .from('pricing_plans')
-      .select('price,currency')
-      .eq('entity_type', 'program')
-      .eq('entity_id', program_id)
-      .maybeSingle();
+      .select('id, entity_type, entity_id, price, currency, subscription_type, is_active')
+      .eq('entity_type', entityType)
+      .eq('entity_id', entityId)
+      .order('id', { ascending: true });
 
-    if (unifiedPlan) {
-      amount = String(Number((unifiedPlan as any).price || 0));
-      currency = (unifiedPlan as any).currency || currency;
-    } else {
+    const picked = pickPreferredPlan((planRows as any[]) || [], {
+      planId: plan_id,
+      subscriptionType: subscription_type,
+    });
+
+    if (picked && Number(picked.price) > 0) {
+      amount = String(Number(picked.price));
+      currency = picked.currency || currency;
+      plan_id = picked.id;
+      subscription_type = picked.subscription_type;
+    } else if (program_id) {
       const { data: plan } = await supabase
         .from('program_plans')
         .select('price,currency')
         .eq('program_id', program_id)
         .eq('plan_type', 'individual')
         .is('family_size', null)
+        .limit(1)
         .maybeSingle();
       if (plan) {
         amount = String(Number((plan as any).price || 0));
         currency = (plan as any).currency || currency;
       }
-    }
-  } else if (skill_id) {
-    const { data: unifiedPlan } = await supabase
-      .from('pricing_plans')
-      .select('price,currency')
-      .eq('entity_type', 'skill')
-      .eq('entity_id', skill_id)
-      .maybeSingle();
-    if (unifiedPlan) {
-      amount = String(Number((unifiedPlan as any).price || 0));
-      currency = (unifiedPlan as any).currency || currency;
     }
   }
 
@@ -119,6 +121,9 @@ export default async function PaymentSummary({ searchParams }: { searchParams: P
             <p><span className="font-medium">Name:</span> {full_name}</p>
             <p><span className="font-medium">Email:</span> {email}</p>
             <p><span className="font-medium">Type:</span> {kind}</p>
+            {subscription_type ? (
+              <p><span className="font-medium">Payment Plan:</span> {formatPeriodLabel(subscription_type)}</p>
+            ) : null}
             {program_id ? <p><span className="font-medium">Program ID:</span> {program_id}</p> : null}
             {kind === 'other' && description ? <p><span className="font-medium">Description:</span> {description}</p> : null}
             <p><span className="font-medium">Amount:</span> {currency} {Number(amount || '0').toLocaleString()}</p>
@@ -139,6 +144,8 @@ export default async function PaymentSummary({ searchParams }: { searchParams: P
           kind={kind}
           program_id={program_id}
           skill_id={skill_id}
+          plan_id={plan_id}
+          subscription_type={subscription_type}
           description={description}
           amount={amount}
           currency={currency}

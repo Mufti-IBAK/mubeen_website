@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
     if (attempt?.enrollment_id) {
       enrollmentId = Number(attempt.enrollment_id);
     } else {
-      const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(tx_ref);
+      const m = /^(?:se|er|draft|renew-onetime|renew)-(\d+)(?:-|$)/.exec(tx_ref);
       if (m) {
         enrollmentId = Number(m[1]);
       } else if (verified?.meta?.enrollment_id || verified?.meta?.success_enroll_id) {

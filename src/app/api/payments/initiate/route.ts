@@ -3,6 +3,10 @@ import { createClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { recordPaymentAttempt } from "@/lib/payment-utils";
+import {
+  normalizeSubscriptionType,
+  resolveAuthoritativePlan,
+} from "@/lib/subscription-utils";
 
 function required(name: string, v: string | null) {
   if (!v) throw new Error(`Missing ${name}`);
@@ -115,41 +119,31 @@ export async function POST(req: NextRequest) {
     // Resolve authoritative price BEFORE writing to enrollments for program/skill payments
     const resolvedEntityId =
       kind === "program" ? program_id : kind === "skill" ? skill_id : null;
+    const requestedPlanId = body.plan_id ? Number(body.plan_id) : null;
+    const requestedSubType = body.subscription_type
+      ? normalizeSubscriptionType(String(body.subscription_type))
+      : null;
+    let resolvedPlanId: number | null = requestedPlanId;
+    let resolvedSubType: string | null = requestedSubType;
 
     if ((kind === "program" || kind === "skill") && resolvedEntityId) {
-      const { data: plan } = await admin
-        .from("pricing_plans")
-        .select("price, currency")
-        .eq("entity_type", kind)
-        .eq("entity_id", resolvedEntityId)
-        .maybeSingle();
+      const plan = await resolveAuthoritativePlan(admin, {
+        entityType: kind,
+        entityId: resolvedEntityId,
+        planId: requestedPlanId,
+        subscriptionType: requestedSubType,
+      });
 
-      if (plan && Number((plan as any).price) > 0) {
-        amount = Number((plan as any).price);
-        currency = String((plan as any).currency || "NGN").toUpperCase();
-      } else {
-        // Check legacy program_plans if applicable
-        let foundLegacy = false;
-        if (kind === "program") {
-          const { data: legacy } = await admin
-            .from("program_plans")
-            .select("price, currency")
-            .eq("program_id", resolvedEntityId)
-            .eq("plan_type", "individual")
-            .is("family_size", null)
-            .maybeSingle();
-          if (legacy && Number((legacy as any).price) > 0) {
-            amount = Number((legacy as any).price);
-            currency = String((legacy as any).currency || "NGN").toUpperCase();
-            foundLegacy = true;
-          }
-        }
-        if (!foundLegacy && (!Number.isFinite(amount) || amount <= 0)) {
-          return NextResponse.json(
-            { ok: false, error: "pricing_not_configured" },
-            { status: 400 }
-          );
-        }
+      if (plan && plan.price > 0) {
+        amount = plan.price;
+        currency = plan.currency;
+        resolvedPlanId = plan.id;
+        resolvedSubType = plan.subscription_type;
+      } else if (!Number.isFinite(amount) || amount <= 0) {
+        return NextResponse.json(
+          { ok: false, error: "pricing_not_configured" },
+          { status: 400 }
+        );
       }
     }
 
@@ -221,15 +215,19 @@ export async function POST(req: NextRequest) {
       }
 
       if (!isRenewal) {
+        const updateFields: Record<string, unknown> = {
+          user_name: full_name,
+          user_email: email,
+          amount,
+          currency,
+          description,
+        };
+        if (resolvedPlanId) updateFields.plan_id = resolvedPlanId;
+        if (resolvedSubType) updateFields.subscription_type = resolvedSubType;
+
         const { error: updErr } = await admin
           .from("enrollments")
-          .update({
-            user_name: full_name,
-            user_email: email,
-            amount,
-            currency,
-            description,
-          })
+          .update(updateFields)
           .eq("id", incomingId)
           .neq("payment_status", "paid");
 
@@ -318,7 +316,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const tx_ref = `${isRenewal ? "renew" : "er"}-${id}-${Date.now()}`;
+    const isOneTimeUpgrade =
+      isRenewal && resolvedSubType === "one-time";
+    const tx_ref = `${
+      isOneTimeUpgrade ? "renew-onetime" : isRenewal ? "renew" : "er"
+    }-${id}-${Date.now()}`;
     // Always preserve this checkout attempt immutably in payment_attempts
     await recordPaymentAttempt(admin, {
       enrollmentId: id,

@@ -37,6 +37,9 @@ interface Props {
   kind: "program" | "skill" | "donation" | "other";
   program_id?: number;
   skill_id?: number;
+  plan_id?: number;
+  subscription_type?: string;
+  is_renewal?: boolean;
   description?: string;
   amount: string;
   currency: string;
@@ -59,6 +62,9 @@ export default function PaymentCheckoutActions({
   kind,
   program_id,
   skill_id,
+  plan_id,
+  subscription_type,
+  is_renewal,
   description,
   amount,
   currency,
@@ -175,7 +181,7 @@ export default function PaymentCheckoutActions({
           const res = await fetch(
             `/api/payments/bank-transfer?enrollment_id=${encodeURIComponent(
               enrollment_id
-            )}`,
+            )}${is_renewal ? "&is_renewal=true" : ""}`,
             {
               headers: token ? { Authorization: `Bearer ${token}` } : undefined,
               cache: "no-store",
@@ -263,6 +269,9 @@ export default function PaymentCheckoutActions({
           kind,
           program_id,
           skill_id,
+          plan_id,
+          subscription_type,
+          is_renewal: Boolean(is_renewal),
           description,
           amount,
           currency,
@@ -515,6 +524,19 @@ export default function PaymentCheckoutActions({
         ) : null}
         {skill_id ? (
           <input type="hidden" name="skill_id" value={String(skill_id)} />
+        ) : null}
+        {plan_id ? (
+          <input type="hidden" name="plan_id" value={String(plan_id)} />
+        ) : null}
+        {subscription_type ? (
+          <input
+            type="hidden"
+            name="subscription_type"
+            value={subscription_type}
+          />
+        ) : null}
+        {is_renewal ? (
+          <input type="hidden" name="is_renewal" value="true" />
         ) : null}
         {description ? (
           <input type="hidden" name="description" value={description} />

@@ -2,6 +2,11 @@ import crypto from "crypto";
 import { SupabaseClient } from "@supabase/supabase-js";
 import { Resend } from "resend";
 import { revalidateCatalogPaths } from "@/lib/revalidate";
+import {
+  calculateNextExpiry,
+  normalizeSubscriptionType,
+  resolveAuthoritativePlan,
+} from "@/lib/subscription-utils";
 
 function escapeEmailHtml(str: string): string {
   return String(str || "")
@@ -342,43 +347,36 @@ export async function finalizePayment(
     return { ok: true, enrollment_id: params.enrollmentId };
   }
 
-  // 3. Authoritative price & currency verification
+  // 3. Authoritative price & currency verification (supports dual recurring + one-time plans)
   const kind = (enrollment.type || "program") as "program" | "skill" | "donation" | "other";
   const entityId = kind === "program" ? enrollment.program_id : enrollment.skill_id;
 
-  let subType = enrollment.subscription_type;
+  // Check if this tx_ref corresponds to a specific plan upgrade (e.g. renew-onetime-{id}-...)
+  const isOneTimeUpgrade = params.txRef.startsWith("renew-onetime-");
+  let subType = isOneTimeUpgrade
+    ? "one-time"
+    : enrollment.subscription_type
+    ? normalizeSubscriptionType(enrollment.subscription_type)
+    : null;
+  let resolvedPlanId: number | null = enrollment.plan_id
+    ? Number(enrollment.plan_id)
+    : null;
   let expectedPrice: number | null = null;
   let expectedCurrency: string | null = null;
 
   if ((kind === "program" || kind === "skill") && entityId) {
-    const query = admin.from("pricing_plans").select("price, currency, subscription_type");
-
-    if (enrollment.plan_id) {
-      query.eq("id", enrollment.plan_id);
-    } else {
-      query.eq("entity_type", kind).eq("entity_id", entityId);
-    }
-
-    const { data: plan } = await query.maybeSingle();
+    const plan = await resolveAuthoritativePlan(admin, {
+      entityType: kind,
+      entityId: Number(entityId),
+      planId: isOneTimeUpgrade ? null : resolvedPlanId,
+      subscriptionType: isOneTimeUpgrade ? "one-time" : subType,
+    });
 
     if (plan) {
       expectedPrice = Number(plan.price || 0);
       expectedCurrency = (plan.currency || "NGN").toUpperCase();
-      if (!subType) subType = plan.subscription_type;
-    } else if (kind === "program") {
-      // Fallback to legacy program_plans if pricing_plans has no entry
-      const { data: legacyPlan } = await admin
-        .from("program_plans")
-        .select("price, currency")
-        .eq("program_id", entityId)
-        .eq("plan_type", "individual")
-        .is("family_size", null)
-        .maybeSingle();
-
-      if (legacyPlan) {
-        expectedPrice = Number((legacyPlan as any).price || 0);
-        expectedCurrency = ((legacyPlan as any).currency || "NGN").toUpperCase();
-      }
+      subType = normalizeSubscriptionType(plan.subscription_type);
+      resolvedPlanId = plan.id;
     }
   } else if (enrollment.amount && Number(enrollment.amount) > 0) {
     expectedPrice = Number(enrollment.amount);
@@ -407,22 +405,31 @@ export async function finalizePayment(
     }
   }
 
-  // 4. Expiry Logic for Subscriptions
-  let expiresAt = enrollment.expires_at;
-  if (subType && subType !== "once" && subType !== "one-time") {
-    const baseDate = expiresAt
-      ? new Date(expiresAt) > new Date()
-        ? new Date(expiresAt)
-        : new Date()
-      : new Date();
-    const nextExpiry = new Date(baseDate);
-
-    if (subType === "monthly") nextExpiry.setMonth(nextExpiry.getMonth() + 1);
-    else if (subType === "yearly") nextExpiry.setFullYear(nextExpiry.getFullYear() + 1);
-    else if (subType === "weekly") nextExpiry.setDate(nextExpiry.getDate() + 7);
-
-    expiresAt = nextExpiry.toISOString();
+  // 4. Program-start-anchored Expiry Logic for Subscriptions
+  let programStartDate: string | null = null;
+  if (kind === "program" && enrollment.program_id) {
+    const { data: progRow } = await admin
+      .from("programs")
+      .select("start_date")
+      .eq("id", enrollment.program_id)
+      .maybeSingle();
+    programStartDate = (progRow as any)?.start_date ?? null;
+  } else if (kind === "skill" && enrollment.skill_id) {
+    const { data: skillRow } = await admin
+      .from("skills")
+      .select("start_date")
+      .eq("id", enrollment.skill_id)
+      .maybeSingle();
+    programStartDate = (skillRow as any)?.start_date ?? null;
   }
+
+  const effectiveSubType = subType ? normalizeSubscriptionType(subType) : "one-time";
+  const expiresAt = calculateNextExpiry({
+    subscriptionType: effectiveSubType,
+    programStartDate,
+    currentExpiresAt: enrollment.expires_at,
+    isRenewal: isRenewal && !isOneTimeUpgrade,
+  });
 
   // 5. Conditional update to prevent double-activation races (webhook + redirect verify)
   const updatePayload: Record<string, unknown> = {
@@ -434,11 +441,12 @@ export async function finalizePayment(
     tx_ref: params.txRef,
     flw_ref: params.flwRef,
     payment_meta: params.richMeta,
+    subscription_type: effectiveSubType,
+    expires_at: expiresAt,
     updated_at: new Date().toISOString(),
   };
 
-  if (expiresAt) updatePayload.expires_at = expiresAt;
-  if (subType) updatePayload.subscription_type = subType;
+  if (resolvedPlanId) updatePayload.plan_id = resolvedPlanId;
 
   let updateQuery = admin
     .from("enrollments")
@@ -628,7 +636,7 @@ export function candidateMatchesEnrollment(
   const ref = String(candidate?.tx_ref || "");
   if (knownTxRefs && knownTxRefs.has(ref)) return true;
 
-  const m = /^(?:se|er|draft|renew)-(\d+)(?:-|$)/.exec(ref);
+  const m = /^(?:se|er|draft|renew-onetime|renew)-(\d+)(?:-|$)/.exec(ref);
   if (m && Number(m[1]) === enrollmentId) return true;
 
   const metaId =
