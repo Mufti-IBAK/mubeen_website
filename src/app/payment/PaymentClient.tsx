@@ -1,16 +1,18 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { useLiveSync } from "@/hooks/useLiveSync";
 import {
   formatPeriodLabel,
+  isFreeSubscription,
   isRecurringSubscription,
   normalizeSubscriptionType,
   pickPreferredPlan,
 } from "@/lib/subscription-utils";
 
-type Program = { id: number; title: string };
-type Skill = { id: number; title: string };
+type Program = { id: number; title: string; slug?: string | null };
+type Skill = { id: number; title: string; slug?: string | null };
 
 type Plan = {
   entity_type: "program" | "skill";
@@ -218,96 +220,80 @@ export default function PaymentClient() {
         const pending = (seRows as PendingSe[] | null) ?? [];
         setPendingSe(pending);
 
-        // Fetch Programs
-        const pendingProgramIds = Array.from(
-          new Set(pending.filter((r) => r.program_id).map((r) => r.program_id!))
-        );
-        const pendingSkillIds = Array.from(
-          new Set(pending.filter((r) => r.skill_id).map((r) => r.skill_id!))
-        );
-        // Also fetch all programs/skills possibly if they want to pay unrelated to enroll (optional check)
-        // But for "make a payment" we usually want dropdown of available options.
-        // Current code fetches ONLY pending items. We should probably fetch all or keep logic?
-        // Original logic: fetched pending programs.
-        // Let's stick to logic: If you have pending enrollments, we load those program/skill details.
-        // Or if simple payment, we might want all.
-        // But the dropdown is populated from 'programs' state.
-        // Let's assume we want to load ALL available programs/skills so users can just pay.
-        // BUT logic at lines 129-139 suggests it filters by pending. This restricts users to paying ONLY for what they enrolled in?
-        // Actually, lines 121-127 filter pending.
-        // If I want to allow paying for *any* program, the original code was restrictive.
-        // I will keep it restrictive to pending actions + any ID passed in params to avoid loading huge lists unneeded.
+        // Always load ALL programs, ALL skills, and ALL active pricing plans dynamically from Supabase
+        const [{ data: allProgs }, { data: allSkills }, { data: allActivePlans }] =
+          await Promise.all([
+            supabase.from("programs").select("id, title, slug").order("title"),
+            supabase.from("skills").select("id, title, slug").order("title"),
+            supabase
+              .from("pricing_plans")
+              .select("id, entity_type, entity_id, price, currency, subscription_type, is_active")
+              .eq("is_active", true)
+              .order("id", { ascending: true }),
+          ]);
 
-        // Let's enhance to load ALL active programs and skills for dropdown, OR just pending.
-        // "Please select the exact program entry you registered for" implies pending.
+        setPrograms((allProgs as Program[]) || []);
+        setSkills((allSkills as Skill[]) || []);
 
-        const allProgramIds = new Set(
-          [...pendingProgramIds, Number(preProgram), lockedProgramId].filter((n): n is number => Boolean(n))
-        );
-        const allSkillIds = new Set(
-          [...pendingSkillIds, Number(preSkill), lockedSkillId].filter((n): n is number => Boolean(n))
-        );
-
-        if (allProgramIds.size > 0 || allSkillIds.size > 0) {
-          const { data: pPlans } = allProgramIds.size > 0
-            ? await supabase
-                .from("pricing_plans")
-                .select("*")
-                .eq("entity_type", "program")
-                .in("entity_id", Array.from(allProgramIds))
-                .order("id", { ascending: true })
-            : { data: [] };
-          const { data: sPlans } = allSkillIds.size > 0
-            ? await supabase
-                .from("pricing_plans")
-                .select("*")
-                .eq("entity_type", "skill")
-                .in("entity_id", Array.from(allSkillIds))
-                .order("id", { ascending: true })
-            : { data: [] };
-
-          const combined: Plan[] = [
-            ...(pPlans || [])
-              .filter((r: any) => r.is_active !== false && Number(r.price) > 0)
-              .map((r: any) => ({
-                ...r,
-                price: Number(r.price),
-                currency: r.currency || "NGN",
-                subscription_type: normalizeSubscriptionType(r.subscription_type),
-              })),
-            ...(sPlans || [])
-              .filter((r: any) => r.is_active !== false && Number(r.price) > 0)
-              .map((r: any) => ({
-                ...r,
-                price: Number(r.price),
-                currency: r.currency || "NGN",
-                subscription_type: normalizeSubscriptionType(r.subscription_type),
-              })),
-          ];
-          setPlans(combined);
-        }
-
-        // Fetch titles for dropdown
-        if (allProgramIds.size > 0) {
-          const { data } = await supabase
-            .from("programs")
-            .select("id,title")
-            .in("id", Array.from(allProgramIds));
-          setPrograms((data as Program[]) || []);
-        }
-        if (allSkillIds.size > 0) {
-          const { data } = await supabase
-            .from("skills")
-            .select("id,title")
-            .in("id", Array.from(allSkillIds));
-          setSkills((data as Skill[]) || []);
-        }
+        const combined: Plan[] = ((allActivePlans as any[]) || [])
+          .filter(
+            (r) =>
+              r.is_active !== false &&
+              (normalizeSubscriptionType(r.subscription_type) === "free" ||
+                Number(r.price) > 0)
+          )
+          .map((r) => ({
+            ...r,
+            id: Number(r.id),
+            entity_id: Number(r.entity_id),
+            price: Number(r.price || 0),
+            currency: r.currency || "NGN",
+            subscription_type: normalizeSubscriptionType(r.subscription_type),
+          }));
+        setPlans(combined);
       } finally {
         setLoading(false);
       }
     };
     init();
   }, []);
+
+  // Keep dropdown programs, skills, and active prices dynamically synced with DB on tab focus/return
+  const refreshCatalog = useCallback(async () => {
+    const [{ data: allProgs }, { data: allSkills }, { data: allActivePlans }] =
+      await Promise.all([
+        supabase.from("programs").select("id, title, slug").order("title"),
+        supabase.from("skills").select("id, title, slug").order("title"),
+        supabase
+          .from("pricing_plans")
+          .select("id, entity_type, entity_id, price, currency, subscription_type, is_active")
+          .eq("is_active", true)
+          .order("id", { ascending: true }),
+      ]);
+    if (allProgs) setPrograms(allProgs as Program[]);
+    if (allSkills) setSkills(allSkills as Skill[]);
+    if (allActivePlans) {
+      setPlans(
+        ((allActivePlans as any[]) || [])
+          .filter(
+            (r) =>
+              r.is_active !== false &&
+              (normalizeSubscriptionType(r.subscription_type) === "free" ||
+                Number(r.price) > 0)
+          )
+          .map((r) => ({
+            ...r,
+            id: Number(r.id),
+            entity_id: Number(r.entity_id),
+            price: Number(r.price || 0),
+            currency: r.currency || "NGN",
+            subscription_type: normalizeSubscriptionType(r.subscription_type),
+          }))
+      );
+    }
+  }, []);
+
+  useLiveSync(refreshCatalog);
 
   const programOptions = useMemo(
     () => programs.map((p) => ({ label: p.title, value: `program:${p.id}` })),
@@ -389,12 +375,14 @@ export default function PaymentClient() {
         (row) => row.program_id === pid
       );
       setSelectedSeId(match ? match.id : null);
+      setSelectedPlanId(null);
       setForm((f) => ({
         ...f,
         selection: value,
         kind: "program",
         program_id: pid,
         skill_id: null,
+        amount: "",
       }));
     } else if (value.startsWith("skill:")) {
       const sid = Number(value.split(":")[1]);
@@ -402,27 +390,48 @@ export default function PaymentClient() {
         (row) => row.skill_id === sid
       );
       setSelectedSeId(match ? match.id : null);
+      setSelectedPlanId(null);
       setForm((f) => ({
         ...f,
         selection: value,
         kind: "skill",
         skill_id: sid,
         program_id: null,
+        amount: "",
       }));
     } else {
       setForm((f) => ({ ...f, selection: value }));
     }
   };
 
+  const isSelectedPlanFree = Boolean(
+    (form.kind === "program" || form.kind === "skill") &&
+      selectedPlan &&
+      isFreeSubscription(selectedPlan.subscription_type, selectedPlan.price)
+  );
+
+  const freeRegisterHref = useMemo(() => {
+    if (form.kind === "program" && form.program_id) {
+      const prog = programs.find((p) => p.id === form.program_id);
+      return prog?.slug ? `/programs/${prog.slug}/register` : "/programs";
+    }
+    if (form.kind === "skill" && form.skill_id) {
+      const sk = skills.find((s) => s.id === form.skill_id);
+      return sk?.slug ? `/skill-up/${sk.slug}/register` : "/skill-up";
+    }
+    return "/programs";
+  }, [form.kind, form.program_id, form.skill_id, programs, skills]);
+
   const canSubmit = useMemo(() => {
     if (!form.full_name || !form.email) return false;
-    if (form.kind === "program") return !!form.program_id && !!form.amount;
-    if (form.kind === "skill") return !!form.skill_id && !!form.amount;
-    if (form.kind === "donation") return !!form.amount;
+    if (isSelectedPlanFree) return false;
+    if (form.kind === "program") return !!form.program_id && Number(form.amount) > 0;
+    if (form.kind === "skill") return !!form.skill_id && Number(form.amount) > 0;
+    if (form.kind === "donation") return Number(form.amount) > 0;
     if (form.kind === "other")
-      return !!form.amount && !!form.description?.trim();
+      return Number(form.amount) > 0 && !!form.description?.trim();
     return false;
-  }, [form]);
+  }, [form, isSelectedPlanFree]);
 
   const handleSubmit: React.FormEventHandler<HTMLFormElement> = async (e) => {
     e.preventDefault();
@@ -638,6 +647,23 @@ export default function PaymentClient() {
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {isSelectedPlanFree && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm space-y-2">
+                <p className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  This program is Free — no payment is required!
+                </p>
+                <p className="text-[hsl(var(--muted-foreground))]">
+                  Simply complete the registration form to activate your enrollment immediately.
+                </p>
+                <a
+                  href={freeRegisterHref}
+                  className="btn-primary inline-block !py-2 !px-4 text-xs"
+                >
+                  Go to Free Registration Form
+                </a>
               </div>
             )}
 
