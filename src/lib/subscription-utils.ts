@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-export type CanonicalSubType = "weekly" | "monthly" | "yearly" | "one-time";
+export type CanonicalSubType = "weekly" | "monthly" | "yearly" | "one-time" | "free";
 
 export interface PricingPlanRow {
   id: number;
@@ -18,12 +18,22 @@ export function normalizeSubscriptionType(
   const s = String(raw || "")
     .trim()
     .toLowerCase();
+  if (s === "free" || s === "gratis") return "free";
   if (s === "weekly") return "weekly";
   if (s === "yearly" || s === "annual") return "yearly";
   if (s === "one-time" || s === "once" || s === "onetime" || s === "one_time") {
     return "one-time";
   }
   return "monthly";
+}
+
+export function isFreeSubscription(
+  raw?: string | null,
+  price?: number | null
+): boolean {
+  if (normalizeSubscriptionType(raw) === "free") return true;
+  if (price !== undefined && price !== null && Number(price) === 0) return true;
+  return false;
 }
 
 export function isRecurringSubscription(raw?: string | null): boolean {
@@ -33,6 +43,7 @@ export function isRecurringSubscription(raw?: string | null): boolean {
 
 export function formatPeriodLabel(raw?: string | null): string {
   const norm = normalizeSubscriptionType(raw);
+  if (norm === "free") return "Free";
   if (norm === "weekly") return "Weekly";
   if (norm === "monthly") return "Monthly";
   if (norm === "yearly") return "Yearly";
@@ -106,7 +117,7 @@ export function calculateNextExpiry(params: {
   now?: Date;
 }): string | null {
   const norm = normalizeSubscriptionType(params.subscriptionType);
-  if (norm === "one-time") return null;
+  if (norm === "one-time" || norm === "free") return null;
 
   const now = params.now ? new Date(params.now.getTime()) : new Date();
   const start = parseDateSafe(params.programStartDate);
@@ -159,8 +170,8 @@ export function pickPreferredPlan(
     if (byType) return byType;
   }
 
-  // Default priority: monthly -> weekly -> yearly -> one-time
-  const order: CanonicalSubType[] = ["monthly", "weekly", "yearly", "one-time"];
+  // Default priority: free -> monthly -> weekly -> yearly -> one-time
+  const order: CanonicalSubType[] = ["free", "monthly", "weekly", "yearly", "one-time"];
   for (const t of order) {
     const match = pool.find(
       (p) => normalizeSubscriptionType(p.subscription_type) === t
@@ -204,7 +215,9 @@ export async function resolveAuthoritativePlan(
     planId: params.planId,
     subscriptionType: params.subscriptionType,
   });
-  if (picked && picked.price > 0) return picked;
+  if (picked && (picked.price > 0 || isFreeSubscription(picked.subscription_type, picked.price))) {
+    return picked;
+  }
 
   // Legacy fallback to program_plans only if pricing_plans had no match
   if (params.entityType === "program") {

@@ -2,7 +2,21 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
-import { resolveAuthoritativePlan } from '@/lib/subscription-utils';
+import { Resend } from 'resend';
+import { revalidateCatalogPaths } from '@/lib/revalidate';
+import {
+  isFreeSubscription,
+  resolveAuthoritativePlan,
+} from '@/lib/subscription-utils';
+
+function escapeHtml(s: string) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function getBearer(req: NextRequest) {
   const h = req.headers.get('authorization') || req.headers.get('Authorization');
@@ -87,7 +101,8 @@ export async function POST(req: NextRequest) {
       },
     };
 
-    // Unified Pricing Check (pricing_plans — safe for dual recurring + one-time plans)
+    // Unified Pricing Check (pricing_plans — safe for dual recurring + one-time + free plans)
+    let isFree = false;
     if ((type === 'program' && program_id) || (type === 'skill' && skill_id)) {
       const eid = (type === 'program' ? program_id : skill_id) as number;
       const requestedPlanId = body?.plan_id ? Number(body.plan_id) : null;
@@ -98,11 +113,84 @@ export async function POST(req: NextRequest) {
         subscriptionType: requested_sub_type,
       });
 
-      if (plan && plan.price > 0) {
-        payload.amount = plan.price;
-        payload.currency = plan.currency || 'NGN';
-        payload.subscription_type = plan.subscription_type || 'monthly';
-        payload.plan_id = plan.id;
+      if (plan) {
+        if (isFreeSubscription(plan.subscription_type, plan.price)) {
+          isFree = true;
+          payload.amount = 0;
+          payload.currency = plan.currency || 'NGN';
+          payload.subscription_type = 'free';
+          payload.plan_id = plan.id;
+          payload.status = 'active';
+          payload.payment_status = 'paid';
+          payload.expires_at = null;
+        } else if (plan.price > 0) {
+          payload.amount = plan.price;
+          payload.currency = plan.currency || 'NGN';
+          payload.subscription_type = plan.subscription_type || 'monthly';
+          payload.plan_id = plan.id;
+        }
+      }
+    }
+
+    // Helper: send non-blocking confirmation email for free registrations
+    const sendFreeConfirmationEmail = async (enrollmentId: number) => {
+      try {
+        if (!process.env.RESEND_API_KEY || !payload.user_email) return;
+        const table = type === 'skill' ? 'skills' : 'programs';
+        const eid = type === 'skill' ? skill_id : program_id;
+        let title = type === 'skill' ? 'Skill-Up Course' : 'Mubeen Academy Program';
+        if (eid) {
+          const { data: ent } = await admin.from(table).select('title').eq('id', eid).maybeSingle();
+          if (ent?.title) title = ent.title;
+        }
+        const resend = new Resend(process.env.RESEND_API_KEY);
+        const from = process.env.EMAIL_FROM || 'Mubeen Academy <onboarding@resend.dev>';
+        const site = (process.env.NEXT_PUBLIC_SITE_URL || 'https://mubeen-website.vercel.app').replace(/\/$/, '');
+        await resend.emails.send({
+          from,
+          to: [String(payload.user_email).trim().toLowerCase()],
+          subject: `Registration Confirmed: ${title} — Mubeen Academy`,
+          html: `
+            <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 560px; margin: 0 auto;">
+              <h2 style="color: #059669;">Registration Successful!</h2>
+              <p>Assalamu 'alaykum <strong>${escapeHtml(payload.user_name || 'Student')}</strong>,</p>
+              <p>Your registration for <strong>${escapeHtml(title)}</strong> (Free Program) is confirmed and your enrollment is now <strong>Active</strong>.</p>
+              <div style="background: #f3f4f6; border-radius: 10px; padding: 16px; margin: 16px 0;">
+                <p style="margin: 4px 0;"><strong>Program:</strong> ${escapeHtml(title)}</p>
+                <p style="margin: 4px 0;"><strong>Fee:</strong> Free</p>
+                <p style="margin: 4px 0;"><strong>Enrollment ID:</strong> #${enrollmentId}</p>
+              </div>
+              <p>For updates, class links, or assistance, please reach out to us:</p>
+              <ul>
+                <li><strong>Email:</strong> <a href="mailto:mubeenacademy001@gmail.com">mubeenacademy001@gmail.com</a></li>
+                <li><strong>WhatsApp:</strong> <a href="https://wa.me/2349037167552">09037167552</a></li>
+              </ul>
+              <p style="margin: 24px 0;">
+                <a href="${site}/dashboard/registrations" style="display: inline-block; background: #0284c7; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 8px;">
+                  View My Registrations
+                </a>
+              </p>
+              <p>JazakAllah Khair,<br/>The Mubeen Academy Team</p>
+            </div>
+          `,
+        });
+      } catch (err) {
+        console.warn('Free registration email failed:', err);
+      }
+    };
+
+    // For free programs, if the user already has an active enrollment, reuse it idempotently
+    if (isFree) {
+      let existingActiveId: number | null = null;
+      if (payload.user_id) {
+        let q = admin.from('enrollments').select('id').eq('status', 'active').eq('user_id', payload.user_id);
+        if (program_id) q = q.eq('program_id', program_id);
+        if (skill_id) q = q.eq('skill_id', skill_id);
+        const { data: ex } = await q.order('created_at', { ascending: false }).maybeSingle();
+        existingActiveId = (ex as any)?.id ?? null;
+      }
+      if (existingActiveId) {
+        return NextResponse.json({ ok: true, id: existingActiveId, is_free: true, already_registered: true });
       }
     }
 
@@ -147,12 +235,23 @@ export async function POST(req: NextRequest) {
         updatePayload.currency = payload.currency;
         updatePayload.subscription_type = payload.subscription_type;
       }
+      if (payload.plan_id) updatePayload.plan_id = payload.plan_id;
+      if (isFree) {
+        updatePayload.status = 'active';
+        updatePayload.payment_status = 'paid';
+        updatePayload.expires_at = null;
+        updatePayload.updated_at = new Date().toISOString();
+      }
       const { error: updErr } = await admin
         .from('enrollments')
         .update(updatePayload)
         .eq('id', existingId);
       if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
-      return NextResponse.json({ ok: true, id: existingId });
+      if (isFree) {
+        await sendFreeConfirmationEmail(existingId);
+        revalidateCatalogPaths();
+      }
+      return NextResponse.json({ ok: true, id: existingId, is_free: isFree });
     }
 
     const { data, error } = await admin
@@ -162,7 +261,11 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ ok: true, id: data?.id });
+    if (isFree && data?.id) {
+      await sendFreeConfirmationEmail(Number(data.id));
+      revalidateCatalogPaths();
+    }
+    return NextResponse.json({ ok: true, id: data?.id, is_free: isFree });
   } catch (e: any) {
     return NextResponse.json({ error: e?.message || 'server_error' }, { status: 500 });
   }

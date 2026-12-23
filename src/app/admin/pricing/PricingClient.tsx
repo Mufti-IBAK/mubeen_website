@@ -90,6 +90,23 @@ export function PricingClient() {
         };
       }
 
+      const freePlan = pool.find(
+        (p) => normalizeSubscriptionType(p.subscription_type) === "free"
+      );
+      if (freePlan) {
+        return {
+          entity_type,
+          entity_id: row.id,
+          title: row.title,
+          start_date: row.start_date,
+          price: "0",
+          currency: freePlan.currency || "NGN",
+          subscription_type: "free",
+          enable_one_time: false,
+          one_time_price: "",
+        };
+      }
+
       return {
         entity_type,
         entity_id: row.id,
@@ -137,16 +154,21 @@ export function PricingClient() {
         return;
       }
 
+      const isFree = item.subscription_type === "free";
       const payload = {
         entity_type: item.entity_type,
         entity_id: item.entity_id,
-        price: Number(item.price),
+        price: isFree ? 0 : Number(item.price),
         currency: item.currency,
         subscription_type: item.subscription_type || "monthly",
         enable_one_time:
-          isRecurringSubscription(item.subscription_type) && item.enable_one_time,
+          !isFree &&
+          isRecurringSubscription(item.subscription_type) &&
+          item.enable_one_time,
         one_time_price:
-          isRecurringSubscription(item.subscription_type) && item.enable_one_time
+          !isFree &&
+          isRecurringSubscription(item.subscription_type) &&
+          item.enable_one_time
             ? Number(item.one_time_price)
             : 0,
       };
@@ -247,9 +269,10 @@ export function PricingClient() {
                     <input
                       type="number"
                       min="0"
-                      className="input w-28"
-                      placeholder="0.00"
-                      value={item.price}
+                      className="input w-28 disabled:opacity-50"
+                      placeholder={item.subscription_type === "free" ? "Free" : "0.00"}
+                      value={item.subscription_type === "free" ? "0" : item.price}
+                      disabled={item.subscription_type === "free"}
                       onChange={(e) => updateItem(idx, { price: e.target.value })}
                     />
                   </td>
@@ -274,6 +297,7 @@ export function PricingClient() {
                       onChange={(e) =>
                         updateItem(idx, {
                           subscription_type: e.target.value,
+                          price: e.target.value === "free" ? "0" : item.price,
                           enable_one_time: isRecurringSubscription(e.target.value)
                             ? item.enable_one_time
                             : false,
@@ -284,6 +308,7 @@ export function PricingClient() {
                       <option value="weekly">Weekly</option>
                       <option value="yearly">Yearly</option>
                       <option value="one-time">One-Time</option>
+                      <option value="free">Free</option>
                     </select>
                   </td>
                   <td className="p-3">
@@ -315,6 +340,10 @@ export function PricingClient() {
                           />
                         )}
                       </div>
+                    ) : item.subscription_type === "free" ? (
+                      <span className="inline-flex items-center rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                        Free — Registration Only
+                      </span>
                     ) : (
                       <span className="text-xs text-[hsl(var(--muted-foreground))]">
                         Already One-Time

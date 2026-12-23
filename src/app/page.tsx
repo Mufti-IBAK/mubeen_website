@@ -42,7 +42,7 @@ export default async function HomePage() {
   const skillPlansGrouped: Record<number, PricingPlanRow[]> = {};
 
   for (const p of allPlans) {
-    if (Number(p.price || 0) <= 0) continue;
+    if (String(p.subscription_type || '').toLowerCase() !== 'free' && Number(p.price || 0) <= 0) continue;
     if (p.entity_type === 'program') {
       (programPlansGrouped[p.entity_id] ||= []).push(p);
     } else if (p.entity_type === 'skill') {

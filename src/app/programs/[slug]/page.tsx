@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { supabase } from '@/lib/supabaseClient';
 import { formatPriceTag, getLiveCatalogStats } from '@/lib/catalog-data';
+import { pickPreferredPlan, type PricingPlanRow } from '@/lib/subscription-utils';
 import { notFound } from 'next/navigation';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -51,25 +52,25 @@ export default async function ProgramDetailPage({ params }: { params: Promise<{ 
   const deadlineAt = deadlineStr ? new Date(deadlineStr) : null;
   const isDeadlinePassed = !!deadlineAt && deadlineAt.getTime() < now.getTime();
 
-  // Live slot count + authoritative pricing plan
-  const [liveStats, { data: pricingPlan }] = await Promise.all([
+  // Live slot count + authoritative active pricing plan (multi-plan & free safe)
+  const [liveStats, { data: pricingPlans }] = await Promise.all([
     getLiveCatalogStats(),
     supabase
       .from('pricing_plans')
-      .select('price, currency, subscription_type')
+      .select('id, entity_type, entity_id, price, currency, subscription_type, is_active')
       .eq('entity_type', 'program')
       .eq('entity_id', program.id)
-      .order('price', { ascending: true })
-      .limit(1)
-      .maybeSingle(),
+      .eq('is_active', true)
+      .order('id', { ascending: true }),
   ]);
 
   const paidCount = liveStats.programPaidCounts[program.id] || 0;
+  const pricingPlan = pickPreferredPlan(((pricingPlans as any[]) || []) as PricingPlanRow[]);
   const priceTag = pricingPlan
     ? formatPriceTag(
-        (pricingPlan as any).price,
-        (pricingPlan as any).currency,
-        (pricingPlan as any).subscription_type
+        pricingPlan.price,
+        pricingPlan.currency,
+        pricingPlan.subscription_type
       )
     : undefined;
 

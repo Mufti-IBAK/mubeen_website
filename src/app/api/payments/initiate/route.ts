@@ -134,7 +134,13 @@ export async function POST(req: NextRequest) {
         subscriptionType: requestedSubType,
       });
 
-      if (plan && plan.price > 0) {
+      if (plan) {
+        if (plan.subscription_type === "free" || plan.price === 0) {
+          return NextResponse.json(
+            { ok: false, error: "This program is free — no payment required." },
+            { status: 400 }
+          );
+        }
         amount = plan.price;
         currency = plan.currency;
         resolvedPlanId = plan.id;

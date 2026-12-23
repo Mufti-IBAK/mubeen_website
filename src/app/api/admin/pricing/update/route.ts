@@ -36,13 +36,14 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const entity_type = body?.entity_type as "program" | "skill";
     const entity_id = Number(body?.entity_id);
-    const price = Number(body?.price);
-    const currency = String(body?.currency || "NGN").toUpperCase();
     const subscription_type = normalizeSubscriptionType(
       body?.subscription_type || "monthly"
     );
-    const enable_one_time = Boolean(body?.enable_one_time);
-    const one_time_price = Number(body?.one_time_price || 0);
+    const isFree = subscription_type === "free";
+    const price = isFree ? 0 : Number(body?.price);
+    const currency = String(body?.currency || "NGN").toUpperCase();
+    const enable_one_time = !isFree && Boolean(body?.enable_one_time);
+    const one_time_price = isFree ? 0 : Number(body?.one_time_price || 0);
 
     if (
       !["program", "skill"].includes(entity_type) ||

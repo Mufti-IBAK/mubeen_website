@@ -361,7 +361,11 @@ export default function DashboardRegistrationsPage() {
                         {(r.payment_status === "paid" ||
                           r.status === "paid" ||
                           r.status === "active") &&
-                          (!isRecurringSubscription(r.subscription_type) ? (
+                          (String(r.subscription_type || "").toLowerCase() === "free" ? (
+                            <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-full inline-block">
+                              Free Enrollment
+                            </p>
+                          ) : !isRecurringSubscription(r.subscription_type) ? (
                             <p className="mt-1 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-full inline-block">
                               Paid in Full (One-Time)
                             </p>

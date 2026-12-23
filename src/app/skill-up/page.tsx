@@ -34,7 +34,7 @@ async function ProgramsPage(): Promise<React.JSX.Element> {
 
     const grouped: Record<number, PricingPlanRow[]> = {};
     for (const p of ((plans as any[]) || []) as PricingPlanRow[]) {
-      if (Number(p.price || 0) <= 0) continue;
+      if (String(p.subscription_type || '').toLowerCase() !== 'free' && Number(p.price || 0) <= 0) continue;
       (grouped[p.entity_id] ||= []).push(p);
     }
 

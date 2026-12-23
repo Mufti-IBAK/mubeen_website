@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { supabase } from "@/lib/supabaseClient";
 import { formatPriceTag, getLiveCatalogStats } from "@/lib/catalog-data";
+import { pickPreferredPlan, type PricingPlanRow } from "@/lib/subscription-utils";
 import { notFound } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
@@ -38,23 +39,24 @@ export async function generateMetadata({
 }
 
 async function PriceInfo({ entityId }: { entityId: number }) {
-  const { data: plan } = await supabase
+  const { data: plans } = await supabase
     .from("pricing_plans")
-    .select("price, currency, subscription_type")
+    .select("id, entity_type, entity_id, price, currency, subscription_type, is_active")
     .eq("entity_type", "skill")
     .eq("entity_id", entityId)
-    .maybeSingle();
+    .eq("is_active", true)
+    .order("id", { ascending: true });
 
+  const plan = pickPreferredPlan(((plans as any[]) || []) as PricingPlanRow[]);
   if (!plan) return null;
 
-  const period = plan.subscription_type === 'one-time' ? '' : `/${plan.subscription_type === 'monthly' ? 'mo' : (plan.subscription_type === 'yearly' ? 'yr' : 'wk')}`;
+  const tag = formatPriceTag(plan.price, plan.currency, plan.subscription_type);
+  if (!tag) return null;
 
   return (
     <div>
       <p className="text-sm text-brand-dark/60">Price</p>
-      <p className="font-bold text-xl text-brand-primary">
-        {plan.currency} {Number(plan.price).toLocaleString()}{period}
-      </p>
+      <p className="font-bold text-xl text-brand-primary">{tag}</p>
     </div>
   );
 }

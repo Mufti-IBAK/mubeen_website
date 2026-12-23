@@ -8,11 +8,13 @@ export function formatPriceTag(
   currency?: string | null,
   subscriptionType?: string | null
 ): string | undefined {
+  const sub = (subscriptionType || "").toLowerCase();
+  if (sub === "free") return "Free";
+
   const num = Number(price || 0);
   if (!Number.isFinite(num) || num <= 0) return undefined;
 
   const curr = (currency || "NGN").toUpperCase();
-  const sub = (subscriptionType || "").toLowerCase();
   let period = "";
   if (sub === "monthly") period = "/mo";
   else if (sub === "yearly") period = "/yr";
